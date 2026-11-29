@@ -26,6 +26,7 @@ from semantic_digital_twin.world_description.degree_of_freedom import (
     DegreeOfFreedomLimits,
 )
 from semantic_digital_twin.world_description.geometry import Box, Scale, Color
+from semantic_digital_twin.world_description.inertial_properties import InertiaTensor
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
@@ -373,3 +374,18 @@ def test_door_swings_about_its_hinge_after_orm_round_trip(session):
         reconstructed_door.movable_joint.connection_T_child_expression.to_np(),
         hinge_T_door.to_np(),
     )
+
+
+def test_inertia_tensor_is_read_back_unchanged(session):
+    tensor = InertiaTensor.from_values(
+        ixx=0.3, iyy=0.2, izz=0.1, ixy=0.01, ixz=0.02, iyz=0.03
+    )
+    session.add(to_dao(tensor))
+    session.commit()
+    session.expunge_all()
+
+    from semantic_digital_twin.orm.ormatic_interface import InertiaTensorDAO
+
+    read_back = session.scalars(select(InertiaTensorDAO)).one().from_dao()
+
+    assert np.array_equal(read_back.data, tensor.data)

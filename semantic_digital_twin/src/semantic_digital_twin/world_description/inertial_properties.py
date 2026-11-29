@@ -11,7 +11,7 @@ from krrood_spatial_math.spatial_types import Point3, RotationMatrix
 
 @dataclass
 class NPMatrix3x3(SubclassJSONSerializer):
-    data: NDArray | None = None
+    data: np.ndarray | None = None
 
     def __post_init__(self):
         if self.data is not None:
@@ -33,7 +33,7 @@ GenericMatrix3x3Type = TypeVar("GenericMatrix3x3Type", bound=NPMatrix3x3)
 
 @dataclass
 class NPVector3(SubclassJSONSerializer):
-    data: NDArray | None = None
+    data: np.ndarray | None = None
 
     def __post_init__(self):
         if self.data is not None:
