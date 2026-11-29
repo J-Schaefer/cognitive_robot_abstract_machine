@@ -130,12 +130,9 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
         recording=(
-            None
-            if arguments.database is None
-            else TrialRecording(
-                database=arguments.database,
-                ticks_per_sample=arguments.ticks_per_sample,
-            )
+            TrialRecording(ticks_per_sample=arguments.ticks_per_sample)
+            if arguments.records
+            else None
         ),
     )
 
@@ -295,10 +292,11 @@ def _parser() -> ArgumentParser:
     )
     trial.add_argument(TrialOption.VIDEO, type=Path, default=None)
     trial.add_argument(
-        TrialOption.DATABASE,
-        type=Path,
-        default=None,
-        help="review database of the run to record the trial in",
+        TrialOption.RECORD,
+        dest="records",
+        action="store_true",
+        help="record the trial for review into trial_NNN.recording.json in the "
+        "directory",
     )
     trial.add_argument(
         TrialOption.TICKS_PER_SAMPLE, type=int, default=TrialRecording.ticks_per_sample

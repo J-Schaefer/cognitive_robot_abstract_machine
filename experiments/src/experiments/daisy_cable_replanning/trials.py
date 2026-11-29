@@ -43,7 +43,7 @@ from experiments.trial_review.recording import (
     TrialAttribute,
     TrialRecorder,
 )
-from krrood.adapters.json_serializer import to_json
+from krrood.adapters.json_serializer import from_json, to_json
 from ompl import util as ompl_util
 from semantic_digital_twin.adapters.mujoco_video_recording import (
     MujocoVideoRecorder,
@@ -122,7 +122,7 @@ class TrialOption(StrEnum):
     NO_RETRACE = "--no-retrace"
     JOINT_LIMIT_MARGIN = "--joint-limit-margin"
     VIDEO = "--video"
-    DATABASE = "--database"
+    RECORD = "--record"
     TICKS_PER_SAMPLE = "--ticks-per-sample"
 
 
@@ -179,12 +179,7 @@ class TrialNoise:
 @dataclass(frozen=True, kw_only=True)
 class TrialRecording:
     """
-    Where a trial is recorded for review, and how densely.
-    """
-
-    database: Path
-    """
-    The database of the run the trial belongs to.
+    How densely a trial is recorded for review, into :attr:`TrialFiles.recording`.
     """
 
     ticks_per_sample: int = 5
@@ -239,6 +234,14 @@ class TrialFiles:
         :return: The number of entries in a log of the trial, none if it never wrote it.
         """
         return len(log.read_text().splitlines()) if log.exists() else 0
+
+    @property
+    def recording(self) -> Path:
+        """
+        :return: The trial as recorded for review, a JSON encoded
+            :class:`~experiments.trial_review.recording.RecordedTrial`.
+        """
+        return self.directory / f"trial_{self.number:03d}.recording.json"
 
     @property
     def errors(self) -> Path:
@@ -388,8 +391,7 @@ class CableDemoTrial:
                 arguments.append(TrialOption.NO_RETRACE)
         if self.recording is not None:
             arguments += [
-                TrialOption.DATABASE,
-                str(self.recording.database),
+                TrialOption.RECORD,
                 TrialOption.TICKS_PER_SAMPLE,
                 str(self.recording.ticks_per_sample),
             ]
@@ -477,7 +479,7 @@ class CableDemoTrial:
             if self.recording is not None:
                 # Pushed, so the recording also learns of the error a stage failed with.
                 stack.push(
-                    lambda exception_type, exception, traceback: self._store_recording(
+                    lambda exception_type, exception, traceback: self._write_recording(
                         trial_recorder=trial_recorder,
                         layout_attributes=self._layout_attributes(
                             layout=layout, nominal=demo.CableWorkcellLayout()
@@ -519,7 +521,7 @@ class CableDemoTrial:
             arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
         return world
 
-    def _store_recording(
+    def _write_recording(
         self,
         *,
         trial_recorder: TrialRecorder,
@@ -527,32 +529,33 @@ class CableDemoTrial:
         exception: BaseException | None,
     ) -> None:
         """
-        Store the trial as recorded in the run's database.
+        Write the trial as recorded to :attr:`TrialFiles.recording`; the run storing it
+        in its database reads it from there, so the trial's process does not load the
+        database's mappings.
 
         :param exception: The error the trial ended with, ``None`` if it completed.
         """
-        RunDatabase(path=self.recording.database).store(
-            recorded=trial_recorder.recorded_trial(
-                number=self.number,
-                failure=(
-                    None
-                    if exception is None
-                    else f"{type(exception).__name__}: {exception}"
+        recorded_trial = trial_recorder.recorded_trial(
+            number=self.number,
+            failure=(
+                None
+                if exception is None
+                else f"{type(exception).__name__}: {exception}"
+            ),
+            attributes=[
+                TrialAttribute(name=TrialAttributeName.SEED, value=str(self.seed)),
+                TrialAttribute(
+                    name=TrialAttributeName.ILLEGAL_JOINT_STATES,
+                    value=str(self.files.entries_in(self.files.collisions)),
                 ),
-                attributes=[
-                    TrialAttribute(name=TrialAttributeName.SEED, value=str(self.seed)),
-                    TrialAttribute(
-                        name=TrialAttributeName.ILLEGAL_JOINT_STATES,
-                        value=str(self.files.entries_in(self.files.collisions)),
-                    ),
-                    TrialAttribute(
-                        name=TrialAttributeName.REPLANNED_MOTIONS,
-                        value=str(self.files.entries_in(self.files.replanning)),
-                    ),
-                    *layout_attributes,
-                ],
-            )
+                TrialAttribute(
+                    name=TrialAttributeName.REPLANNED_MOTIONS,
+                    value=str(self.files.entries_in(self.files.replanning)),
+                ),
+                *layout_attributes,
+            ],
         )
+        self.files.recording.write_text(json.dumps(to_json(recorded_trial)))
 
     @staticmethod
     def _layout_attributes(
@@ -741,7 +744,7 @@ class CableDemoExperiment:
         """
         trial_directory = self.output_directory / "trials"
         trial_directory.mkdir(parents=True, exist_ok=True)
-        recording = self._start_recording()
+        run_database = self._start_recording()
         trials = [
             CableDemoTrial(
                 number=number,
@@ -752,23 +755,46 @@ class CableDemoExperiment:
                 replans_on_stagnation=self.replans_on_stagnation,
                 retract_target=self.retract_target,
                 elbow_flip=self.elbow_flip,
-                recording=recording,
+                recording=TrialRecording(ticks_per_sample=self.ticks_per_sample),
             )
             for number in range(self.trials)
         ]
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            results = list(pool.map(CableDemoTrial.run_in_own_process, trials))
+            results = list(
+                pool.map(
+                    lambda trial: self._run_and_store(
+                        trial=trial, run_database=run_database
+                    ),
+                    trials,
+                )
+            )
 
         self.results_path.write_text(json.dumps(to_json(results)))
         self.collected_database(trials).save(self.database_path)
         return results
 
-    def _start_recording(self) -> TrialRecording:
+    def _run_and_store(
+        self, *, trial: CableDemoTrial, run_database: RunDatabase
+    ) -> TrialResult:
+        """
+        Run the trial in a process of its own and store its recording, if it wrote one,
+        in the run's database.
+
+        :return: How the trial ended.
+        """
+        result = trial.run_in_own_process()
+        if trial.files.recording.exists():
+            run_database.store(
+                recorded=from_json(json.loads(trial.files.recording.read_text()))
+            )
+        return result
+
+    def _start_recording(self) -> RunDatabase:
         """
         Create the run's review database, replacing one of an earlier run, and store the
         nominal world in the series' database of environments unless it holds it.
 
-        :return: How the trials are recorded.
+        :return: The run's review database.
         """
         run_database = RunDatabase(path=self.output_directory / DatabaseFileName.TRIALS)
         run_database.path.unlink(missing_ok=True)
@@ -799,9 +825,7 @@ class CableDemoExperiment:
                 ),
             )
         )
-        return TrialRecording(
-            database=run_database.path, ticks_per_sample=self.ticks_per_sample
-        )
+        return run_database
 
     def collected_database(
         self, trials: list[CableDemoTrial]

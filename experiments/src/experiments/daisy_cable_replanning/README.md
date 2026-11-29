@@ -313,6 +313,7 @@ Every `record` or `replan` run writes into its output directory:
 | `trials/trial_NNN.replanning.jsonl` | one replanned motion per line: its label, where the arm retracted to, the planned waypoints |
 | `trials/trial_NNN.log`, `.errors.log` | the trial process's output and error streams |
 | `trials.sqlite` | the review database of the run (see *Reviewing the trials*) |
+| `trials/trial_NNN.recording.json` | the trial as recorded for review, which the run stores in `trials.sqlite` |
 | `../environments.sqlite` | the worlds the runs of the series start from, with their meshes, each stored once and shared by every run in the series directory |
 
 ### Reviewing the trials (`trials.sqlite`)
@@ -361,8 +362,10 @@ freedom are written by name. A body whose fixed connection differs from the stor
 placed by its recorded parent and pose. Changes of joints other than fixed connections
 are not recorded.
 
-`python -m experiments.daisy_cable_replanning trial ... --database <run>/trials.sqlite
-[--ticks-per-sample N]` records a single trial into an existing run database.
+Each trial's process writes its recording to `trials/trial_NNN.recording.json`. The
+run reads it from there and stores it in the database, so the trial processes do not
+load the ORM mappings (about 1.5 GB each). `trial ... --record [--ticks-per-sample N]`
+writes the file for a single trial.
 
 ### Repeated poses
 
