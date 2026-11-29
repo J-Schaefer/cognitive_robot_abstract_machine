@@ -317,3 +317,17 @@ def test_retracing_recent_steps_before_replanning_completes_the_demo_without_col
 
     assert trial.files.collisions.read_text() == ""
     assert trial.files.replanning.read_text().count("\n") >= 1
+
+
+def test_running_a_trial_again_replaces_the_logs_of_the_earlier_run(tmp_path: Path):
+    trial = _trial(tmp_path, "again", replans_on_stagnation=False)
+    trial.files.directory.mkdir(parents=True)
+    stale_line = "stale entry of an earlier run\n"
+    for log in (trial.files.collisions, trial.files.replanning):
+        log.write_text(stale_line)
+
+    with pytest.raises(MotionMadeNoProgress):
+        trial.run()
+
+    assert stale_line not in trial.files.collisions.read_text()
+    assert not trial.files.replanning.exists()

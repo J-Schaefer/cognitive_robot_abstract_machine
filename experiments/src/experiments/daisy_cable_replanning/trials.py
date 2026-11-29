@@ -443,8 +443,12 @@ class CableDemoTrial:
 
     def run(self) -> None:
         """
-        Build the world and perform every stage of the demo in it.
+        Build the world and perform every stage of the demo in it, replacing the files
+        an earlier run of the trial wrote.
         """
+        # The logs are appended to while the trial runs.
+        for log in (self.files.collisions, self.files.replanning, self.files.recording):
+            log.unlink(missing_ok=True)
         random_generator = np.random.default_rng(self.seed)
         # OMPL draws from one generator per process, seeded once before any planner.
         ompl_util.RNG.setSeed(self.seed)
