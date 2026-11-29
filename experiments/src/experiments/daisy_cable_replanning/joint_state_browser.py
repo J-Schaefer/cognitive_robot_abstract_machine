@@ -9,22 +9,16 @@ import sys
 from enum import IntEnum
 from pathlib import Path
 
-import numpy as np
 from experiments.daisy_cable_replanning.collisions import IllegalJointState
 from experiments.daisy_cable_replanning.curation import IllegalJointStateCuration
-from experiments.daisy_cable_replanning.robot_snapshot import (
-    OrbitViewpoint,
-    RobotSnapshot,
-)
+from experiments.daisy_cable_replanning.robot_snapshot import RobotSnapshot
+from experiments.trial_review.world_view import WorldView
 from PySide6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
-    QPoint,
     QSortFilterProxyModel,
     Qt,
-    QTimer,
 )
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QResizeEvent, QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -36,7 +30,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
-    QSizePolicy,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -196,37 +189,18 @@ class IllegalJointStateTable(QAbstractTableModel):
 # %% robot view
 
 
-class RobotView(QLabel):
+class RobotView(WorldView):
     """
-    An image of the robot in the joint state shown; dragging orbits the camera, the
-    mouse wheel zooms.
+    The robot in the illegal joint state shown, next to the nominal workcell.
     """
 
     def __init__(self):
         super().__init__("Load a recorded file to see its joint states.")
-        self.setAlignment(Qt.AlignCenter)
-        self.setMinimumSize(320, 240)
-        # Ignored, so the rendered pixmap does not grow the view it is rendered for.
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.snapshot: RobotSnapshot | None = None
         """
-        The robot rendered, built once the joints of a recording are known.
+        The robot rendered, built once the joints of a recording are known; the same
+        object as :attr:`rendering`.
         """
-        self.viewpoint: OrbitViewpoint | None = None
-        """
-        Where the camera looks from.
-        """
-        self._last_mouse_position: QPoint | None = None
-        """
-        Where the mouse was while dragging, or ``None`` while not dragging.
-        """
-        self._render_timer = QTimer(self)
-        """
-        Gathers render requests that come in quick succession into one rendering.
-        """
-        self._render_timer.setSingleShot(True)
-        self._render_timer.setInterval(30)
-        self._render_timer.timeout.connect(self._render)
 
     def show_joints(self, joint_names: list[str]) -> None:
         """
@@ -241,6 +215,7 @@ class RobotView(QLabel):
         if self.snapshot is not None:
             self.snapshot.stop()
         self.snapshot = RobotSnapshot.of_cable_workcell(joint_names)
+        self.rendering = self.snapshot
         self.viewpoint = self.snapshot.overview()
 
     def show_state(self, state: IllegalJointState) -> None:
@@ -260,72 +235,6 @@ class RobotView(QLabel):
         self.viewpoint = self.viewpoint.focused_on(
             contacts[0].root_P_point_on_body_a[:3], distance=0.6
         )
-        self.request_render()
-
-    def reset_viewpoint(self) -> None:
-        """
-        Look at the whole scene again.
-        """
-        self.viewpoint = self.snapshot.overview()
-        self.request_render()
-
-    def request_render(self) -> None:
-        """
-        Render the robot again soon.
-        """
-        if self.snapshot is not None:
-            self._render_timer.start()
-
-    def _render(self) -> None:
-        """
-        Render the robot at the aspect ratio of the view, at most as large as MuJoCo
-        renders, and scale the image to the view.
-        """
-        scale = min(
-            1.0,
-            self.snapshot.largest_image_width / max(1, self.width()),
-            self.snapshot.largest_image_height / max(1, self.height()),
-        )
-        # MuJoCo renders widths that are multiples of four without padding.
-        width = max(4, int(self.width() * scale) // 4 * 4)
-        height = max(4, int(self.height() * scale))
-        image = np.ascontiguousarray(
-            self.snapshot.render(self.viewpoint, width, height)
-        )
-        pixmap = QPixmap.fromImage(
-            QImage(image.data, width, height, 3 * width, QImage.Format_RGB888).copy()
-        )
-        self.setPixmap(
-            pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        )
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        self._last_mouse_position = event.position().toPoint()
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        self._last_mouse_position = None
-
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._last_mouse_position is None or self.viewpoint is None:
-            return
-        position = event.position().toPoint()
-        movement = position - self._last_mouse_position
-        self._last_mouse_position = position
-        self.viewpoint = self.viewpoint.orbited(
-            -0.4 * movement.x(), -0.4 * movement.y()
-        )
-        self.request_render()
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        if self.viewpoint is None:
-            return
-        self.viewpoint = self.viewpoint.zoomed(
-            0.9 if event.angleDelta().y() > 0 else 1.1
-        )
-        self.request_render()
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
         self.request_render()
 
 

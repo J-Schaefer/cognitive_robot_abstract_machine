@@ -33,16 +33,6 @@ pytestmark = pytest.mark.skipif(
 # %% fixtures
 
 
-@pytest.fixture(scope="session")
-def application() -> Iterator[QApplication]:
-    """
-    The Qt application, drawing to no screen.
-    """
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-        yield QApplication.instance() or QApplication([])
-
-
 def _state(positions: np.ndarray, trial: int) -> IllegalJointState:
     """
     :return: An illegal joint state of both DAiSy arms at the positions.

@@ -1,5 +1,5 @@
 """
-The ORM build and the ORM mappers every experiment test may need.
+The ORM build, the ORM mappers and the Qt application every experiment test may need.
 
 Each experiment keeps its own tests, and the fixtures they need, in a package of its own
 under this one, so that tests needing ROS and tests needing nothing but the domain live
@@ -8,7 +8,10 @@ side by side.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
+from PySide6.QtWidgets import QApplication
 
 # Built before anything reads a mapped datastructure: pytest imports every conftest of a
 # run before calling any hook, so a hook would fire too late. The build runs once per
@@ -30,3 +33,16 @@ def register_orm_mappers() -> None:
     interfaces it builds on for every test.
     """
     import experiments.orm.ormatic_interface  # noqa: F401
+
+
+# %% windows
+
+
+@pytest.fixture(scope="session")
+def application() -> Iterator[QApplication]:
+    """
+    The Qt application, drawing to no screen.
+    """
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+        yield QApplication.instance() or QApplication([])

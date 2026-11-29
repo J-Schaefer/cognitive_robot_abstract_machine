@@ -6,6 +6,7 @@ from pathlib import Path
 
 import imageio.v2 as imageio
 import numpy as np
+from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
 from experiments.daisy_cable_replanning.replanning import RetractTarget
 from experiments.daisy_cable_replanning.summary import ExperimentOutcome
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
@@ -23,6 +24,7 @@ class VideoCaption(StrEnum):
     WITH_REPLANNING = "Giskard + retract + OMPL replanning"
     WITH_COLLISION_AVOIDANCE = "Giskard with collision avoidance"
     WITH_STAGNATION_REPLANNING = "Giskard with collision avoidance + OMPL when stuck"
+    WITH_ELBOW_FLIP = "Giskard with collision avoidance + elbow flip when stuck"
 
 
 @dataclass
@@ -146,6 +148,12 @@ class ReplanningVideo:
     plan from where it got stuck.
     """
 
+    elbow_flip: ElbowFlipSettings | None = None
+    """
+    How the replanning trial flips the elbow of a stuck arm, or ``None`` to plan a path
+    with OMPL instead.
+    """
+
     @staticmethod
     def first_improved_seed(
         baseline: ExperimentOutcome, replanning: ExperimentOutcome
@@ -181,12 +189,18 @@ class ReplanningVideo:
                 if self.collision_avoidance
                 else VideoCaption.WITHOUT_REPLANNING
             ),
-            right_caption=(
-                VideoCaption.WITH_STAGNATION_REPLANNING
-                if self.replans_on_stagnation
-                else VideoCaption.WITH_REPLANNING
-            ),
+            right_caption=self._replanning_caption(),
         ).write(self.path)
+
+    def _replanning_caption(self) -> VideoCaption:
+        """
+        :return: The caption of the trial with replanning.
+        """
+        if not self.replans_on_stagnation:
+            return VideoCaption.WITH_REPLANNING
+        if self.elbow_flip is None:
+            return VideoCaption.WITH_STAGNATION_REPLANNING
+        return VideoCaption.WITH_ELBOW_FLIP
 
     @staticmethod
     def _frames_of(video: Path) -> list[np.ndarray]:
@@ -210,6 +224,7 @@ class ReplanningVideo:
             illegal_joint_states=self.illegal_joint_states if replans else [],
             replans_on_stagnation=replans and self.replans_on_stagnation,
             retract_target=self.retract_target if replans else None,
+            elbow_flip=self.elbow_flip if replans else None,
             collision_avoidance=self.collision_avoidance,
             video=directory / f"{name}.mp4",
         )

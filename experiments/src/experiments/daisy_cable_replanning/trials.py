@@ -5,7 +5,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -21,6 +21,10 @@ from experiments.daisy_cable_replanning.collisions import (
     ArmCollisionRecorder,
     IllegalJointStateDatabase,
 )
+from experiments.daisy_cable_replanning.elbow_flip import (
+    ElbowFlipReplanning,
+    ElbowFlipSettings,
+)
 from experiments.daisy_cable_replanning.replanning import (
     IllegalJointStateReplanning,
     ReplanningLog,
@@ -28,6 +32,16 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplanningTransformation,
     RetractTarget,
     StagnationReplanning,
+)
+from experiments.trial_review.database import (
+    DatabaseFileName,
+    EnvironmentDatabase,
+    RunDatabase,
+)
+from experiments.trial_review.recording import (
+    RecordedRun,
+    TrialAttribute,
+    TrialRecorder,
 )
 from krrood.adapters.json_serializer import to_json
 from ompl import util as ompl_util
@@ -92,17 +106,6 @@ class Command(StrEnum):
     """
 
 
-class EnvironmentVariable(StrEnum):
-    """
-    Environment variables the experiment sets for the processes it starts.
-    """
-
-    MUJOCO_GRAPHICS_BACKEND = "MUJOCO_GL"
-    """
-    The OpenGL backend MuJoCo renders with, chosen when MuJoCo is imported.
-    """
-
-
 class TrialOption(StrEnum):
     """
     The options of the :attr:`Command.TRIAL` command.
@@ -115,7 +118,22 @@ class TrialOption(StrEnum):
     COLLISION_AVOIDANCE = "--collision-avoidance"
     ON_STAGNATION = "--on-stagnation"
     RETRACT_TO = "--retract-to"
+    ELBOW_FLIP = "--elbow-flip"
+    NO_RETRACE = "--no-retrace"
+    JOINT_LIMIT_MARGIN = "--joint-limit-margin"
     VIDEO = "--video"
+    DATABASE = "--database"
+    TICKS_PER_SAMPLE = "--ticks-per-sample"
+
+
+class TrialAttributeName(StrEnum):
+    """
+    The attributes a trial is recorded with, besides the layout of its workcell.
+    """
+
+    SEED = "seed"
+    ILLEGAL_JOINT_STATES = "illegal joint states"
+    REPLANNED_MOTIONS = "replanned motions"
 
 
 # %% noise
@@ -153,6 +171,26 @@ class TrialNoise:
             post_yaw=layout.post_yaw
             + random_generator.uniform(-self.post_yaw, self.post_yaw),
         )
+
+
+# %% recording
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrialRecording:
+    """
+    Where a trial is recorded for review, and how densely.
+    """
+
+    database: Path
+    """
+    The database of the run the trial belongs to.
+    """
+
+    ticks_per_sample: int = 5
+    """
+    How many ticks apart the world's degrees of freedom are recorded.
+    """
 
 
 # %% one trial
@@ -299,6 +337,17 @@ class CableDemoTrial:
     to plan from where it got stuck.
     """
 
+    elbow_flip: ElbowFlipSettings | None = None
+    """
+    How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
+    to plan a path with OMPL instead.
+    """
+
+    recording: TrialRecording | None = None
+    """
+    Where the trial is recorded for review, or ``None`` to not record it.
+    """
+
     @property
     def command_line(self) -> list[str]:
         """
@@ -329,6 +378,21 @@ class CableDemoTrial:
             arguments.append(TrialOption.ON_STAGNATION)
         if self.retract_target is not None:
             arguments += [TrialOption.RETRACT_TO, self.retract_target]
+        if self.elbow_flip is not None:
+            arguments += [
+                TrialOption.ELBOW_FLIP,
+                TrialOption.JOINT_LIMIT_MARGIN,
+                repr(self.elbow_flip.joint_limit_margin),
+            ]
+            if not self.elbow_flip.retraces:
+                arguments.append(TrialOption.NO_RETRACE)
+        if self.recording is not None:
+            arguments += [
+                TrialOption.DATABASE,
+                str(self.recording.database),
+                TrialOption.TICKS_PER_SAMPLE,
+                str(self.recording.ticks_per_sample),
+            ]
         return arguments
 
     def run_in_own_process(self) -> TrialResult:
@@ -382,11 +446,8 @@ class CableDemoTrial:
         random_generator = np.random.default_rng(self.seed)
         # OMPL draws from one generator per process, seeded once before any planner.
         ompl_util.RNG.setSeed(self.seed)
-        world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
-        DAiSy.from_world(world)
+        world = self.world_with_parked_daisy()
         robot = world.get_semantic_annotations_by_type(DAiSy)[0]
-        for arm in robot.all_arms:
-            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
         motion_tracker = ActiveMotionTracker()
         ArmCollisionRecorder(
             _world=world,
@@ -397,20 +458,36 @@ class CableDemoTrial:
             joint_names=IllegalJointStateDatabase.for_daisy_arms().joint_names,
         )
         demo = DemoScript.daisy_cable_demo().load()
-        workcell = demo.CableWorkcell.find_or_add_to(
-            world,
-            robot,
-            self.noise.perturbed_layout(demo.CableWorkcellLayout(), random_generator),
+        layout = self.noise.perturbed_layout(
+            demo.CableWorkcellLayout(), random_generator
         )
+        workcell = demo.CableWorkcell.find_or_add_to(world, robot, layout)
         transformations = self._plan_transformations(motion_tracker)
         plans = demo.CableDemoPlans(robot=robot, workcell=workcell)
         recorder = self._start_video(world)
-        with ExitStack() as video:
+        trial_recorder = TrialRecorder(
+            ticks_per_sample=(
+                self.recording.ticks_per_sample if self.recording is not None else 1
+            )
+        )
+        with ExitStack() as stack:
             if recorder is not None:
                 # Also written when a stage fails, which is often what the video shows.
-                video.callback(lambda: recorder.stop().write(self.video))
+                stack.callback(lambda: recorder.stop().write(self.video))
+            if self.recording is not None:
+                # Pushed, so the recording also learns of the error a stage failed with.
+                stack.push(
+                    lambda exception_type, exception, traceback: self._store_recording(
+                        trial_recorder=trial_recorder,
+                        layout_attributes=self._layout_attributes(
+                            layout=layout, nominal=demo.CableWorkcellLayout()
+                        ),
+                        exception=exception,
+                    )
+                )
             for stage in demo.CableDemoStage:
                 motion_tracker.begin_stage(stage)
+                trial_recorder.begin_plan(name=str(stage))
                 executor = KinematicallySimulatedPlanExecutor(
                     context=StatechartContext.with_extensions(
                         world=world,
@@ -422,19 +499,81 @@ class CableDemoTrial:
                     # Homing starts from wherever the arms are, as in the demo.
                     collision_avoidance=self.collision_avoidance
                     and stage is not demo.CableDemoStage.HOME,
-                    extensions=[motion_tracker],
+                    extensions=[motion_tracker]
+                    + ([trial_recorder] if self.recording is not None else []),
                 )
                 statechart = Statechart(context=executor.context)
                 statechart.add_node(node=plans.for_stage(stage))
                 executor.compile(statechart=statechart)
                 executor.execute()
 
+    @staticmethod
+    def world_with_parked_daisy() -> World:
+        """
+        :return: A new world of DAiSy with its arms parked, before the workcell is added.
+        """
+        world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
+        DAiSy.from_world(world)
+        robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+        for arm in robot.all_arms:
+            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
+        return world
+
+    def _store_recording(
+        self,
+        *,
+        trial_recorder: TrialRecorder,
+        layout_attributes: list[TrialAttribute],
+        exception: BaseException | None,
+    ) -> None:
+        """
+        Store the trial as recorded in the run's database.
+
+        :param exception: The error the trial ended with, ``None`` if it completed.
+        """
+        RunDatabase(path=self.recording.database).store(
+            recorded=trial_recorder.recorded_trial(
+                number=self.number,
+                failure=(
+                    None
+                    if exception is None
+                    else f"{type(exception).__name__}: {exception}"
+                ),
+                attributes=[
+                    TrialAttribute(name=TrialAttributeName.SEED, value=str(self.seed)),
+                    TrialAttribute(
+                        name=TrialAttributeName.ILLEGAL_JOINT_STATES,
+                        value=str(self.files.entries_in(self.files.collisions)),
+                    ),
+                    TrialAttribute(
+                        name=TrialAttributeName.REPLANNED_MOTIONS,
+                        value=str(self.files.entries_in(self.files.replanning)),
+                    ),
+                    *layout_attributes,
+                ],
+            )
+        )
+
+    @staticmethod
+    def _layout_attributes(
+        *, layout: CableWorkcellLayout, nominal: CableWorkcellLayout
+    ) -> list[TrialAttribute]:
+        """
+        :return: The values of the layout that differ from the nominal one.
+        """
+        nominal_values = asdict(nominal)
+        return [
+            TrialAttribute(name=name, value=f"{value:.4f}")
+            for name, value in asdict(layout).items()
+            if value != nominal_values[name]
+        ]
+
     def _plan_transformations(
         self, motion_tracker: ActiveMotionTracker
     ) -> list[ReplanningTransformation]:
         """
         :return: The transformation replanning around the illegal joint states, or on
-            stagnation, if the trial replans at all.
+            stagnation by OMPL or an elbow flip, if the trial replans at all.
         """
         replanning_log = ReplanningLog(
             path=self.files.replanning, trial=self.number, motion_tracker=motion_tracker
@@ -447,6 +586,14 @@ class CableDemoTrial:
                     ),
                     parameters=ReplanningParameters(),
                     replanning_log=replanning_log,
+                )
+            ]
+        if self.replans_on_stagnation and self.elbow_flip is not None:
+            return [
+                ElbowFlipReplanning(
+                    parameters=ReplanningParameters(),
+                    replanning_log=replanning_log,
+                    settings=self.elbow_flip,
                 )
             ]
         if self.replans_on_stagnation:
@@ -548,6 +695,12 @@ class CableDemoExperiment:
     to plan from where it got stuck.
     """
 
+    elbow_flip: ElbowFlipSettings | None = None
+    """
+    How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
+    to plan a path with OMPL instead.
+    """
+
     removes_duplicate_poses: bool = True
     """
     Whether states that repeat an earlier pose are left out of the database written
@@ -558,6 +711,11 @@ class CableDemoExperiment:
     """
     Largest joint difference, in radians, at which two states with the same colliding
     joints count as the same pose, the spacing the recorder logs states at.
+    """
+
+    ticks_per_sample: int = 5
+    """
+    How many ticks apart the trials record the world's degrees of freedom for review.
     """
 
     @property
@@ -583,6 +741,7 @@ class CableDemoExperiment:
         """
         trial_directory = self.output_directory / "trials"
         trial_directory.mkdir(parents=True, exist_ok=True)
+        recording = self._start_recording()
         trials = [
             CableDemoTrial(
                 number=number,
@@ -592,6 +751,8 @@ class CableDemoExperiment:
                 collision_avoidance=self.collision_avoidance,
                 replans_on_stagnation=self.replans_on_stagnation,
                 retract_target=self.retract_target,
+                elbow_flip=self.elbow_flip,
+                recording=recording,
             )
             for number in range(self.trials)
         ]
@@ -601,6 +762,46 @@ class CableDemoExperiment:
         self.results_path.write_text(json.dumps(to_json(results)))
         self.collected_database(trials).save(self.database_path)
         return results
+
+    def _start_recording(self) -> TrialRecording:
+        """
+        Create the run's review database, replacing one of an earlier run, and store the
+        nominal world in the series' database of environments unless it holds it.
+
+        :return: How the trials are recorded.
+        """
+        run_database = RunDatabase(path=self.output_directory / DatabaseFileName.TRIALS)
+        run_database.path.unlink(missing_ok=True)
+        environment_database = EnvironmentDatabase(
+            path=self.output_directory.parent / DatabaseFileName.ENVIRONMENTS
+        )
+        world = CableDemoTrial.world_with_parked_daisy()
+        demo = DemoScript.daisy_cable_demo().load()
+        demo.CableWorkcell.find_or_add_to(
+            world,
+            world.get_semantic_annotations_by_type(DAiSy)[0],
+            demo.CableWorkcellLayout(),
+        )
+        run_database.store(
+            recorded=RecordedRun(
+                name=self.output_directory.name,
+                command_line=" ".join(sys.argv),
+                commit=subprocess.run(
+                    ["git", "describe", "--always", "--dirty"],
+                    capture_output=True,
+                    text=True,
+                    cwd=Path(__file__).parent,
+                    check=False,
+                ).stdout.strip(),
+                environment_database=str(Path("..") / DatabaseFileName.ENVIRONMENTS),
+                environment_name=environment_database.store_once(
+                    label="daisy_cable_workcell", world=world
+                ),
+            )
+        )
+        return TrialRecording(
+            database=run_database.path, ticks_per_sample=self.ticks_per_sample
+        )
 
     def collected_database(
         self, trials: list[CableDemoTrial]

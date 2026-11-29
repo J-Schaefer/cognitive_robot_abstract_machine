@@ -158,3 +158,86 @@ class IncompatibleJointNames(DataclassException):
 
     def suggest_correction(self) -> str:
         return "Choose a kept database recorded for the same robot."
+
+
+# %% elbow flip
+
+
+@dataclass
+class BothHandsHoldTheCable(DataclassException):
+    """
+    Raised when an arm is to flip its elbow while both grippers hold the cable, which
+    the flip would drag along with the arm's tool.
+    """
+
+    arm: str
+    """
+    Name of the arm whose elbow was to be flipped.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.arm} may not flip its elbow while both hands hold the cable."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Forbid replanning for motions with both hands on the cable, or recover "
+            "them in another way."
+        )
+
+
+@dataclass
+class NoElbowFlipWithinJointLimits(DataclassException):
+    """
+    Raised when every configuration with the elbow on the other side comes closer to a
+    joint limit than the margin allows.
+    """
+
+    start: list[float]
+    """
+    Positions of the arm's joints the flip starts at.
+    """
+
+    joint_limit_margin: float
+    """
+    Distance in radians every moved joint has to keep from its limits.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"No elbow flip from {self.start} keeps {self.joint_limit_margin:.3f} rad "
+            f"from the joint limits."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Lower the joint limit margin, or recover the motion in another way."
+
+
+@dataclass
+class NoCollisionFreeElbowFlip(DataclassException):
+    """
+    Raised when the straight joint path to every configuration with the elbow on the
+    other side brings two bodies closer than allowed.
+    """
+
+    start: list[float]
+    """
+    Positions of the arm's joints the flip starts at.
+    """
+
+    collisions: list[RejectedGoalConfiguration]
+    """
+    Per flipped configuration, the first colliding state on the way to it.
+    """
+
+    def error_message(self) -> str:
+        reasons = "\n".join(
+            f"  flip {index}: {collision.reason(clearance=0.0)}"
+            for index, collision in enumerate(self.collisions)
+        )
+        return (
+            f"The path from {self.start} to each of the {len(self.collisions)} elbow "
+            f"flips collides:\n{reasons}"
+        )
+
+    def suggest_correction(self) -> str:
+        return "Retrace further before flipping, or recover the motion in another way."

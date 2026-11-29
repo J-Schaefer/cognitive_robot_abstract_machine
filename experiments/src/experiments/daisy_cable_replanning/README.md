@@ -29,6 +29,7 @@ runs into are added to the database for the next round.
 | `joint_state_metrics.py` | `SeriesJointStateMetrics`, the joint state counts of a series (`joint-states` command) |
 | `curation.py` | `IllegalJointStateCuration`, choosing recorded states to keep; `KeptDatabase`, the permanent files |
 | `joint_state_browser.py`, `robot_snapshot.py` | the window for choosing states to keep, and the rendering of the robot in it |
+| `elbow_flip.py` | `ElbowFlipReplanning`, `ElbowFlipPath`, `ElbowFlip`, `ElbowFlipSettings`: recovering a stuck motion by flipping the elbow |
 | `stuck_motion_replanning.py`, `stuck_motion_demo.py` | `StuckMotionReplanning`, `JointPathToPose` and `JointPathPlanning`, planning stuck motions in this process so the statechart can run on the real robot; the demo running the cable demo once that way |
 | `command_line.py`, `__main__.py` | the command line: `record`, `replan`, `summarize`, `joint-states`, `video`, `browse`, `trial` |
 | `run_series.sh` | one complete series, as run for the results below |
@@ -44,6 +45,9 @@ The generic pieces live in giskardpy and cramph:
   failure handling strategy (coraplex)
 - `CartesianPose.allow_replanning` (giskardpy), set to `False` by the cable actions for
   the motions in which both grippers hold the cable
+- `experiments.trial_review`: recording runs into review databases, and the window
+  reviewing them (`python -m experiments.trial_review`); `OrbitViewpoint`,
+  `WorldRendering` and `WorldView` render a world for it and for the joint state browser
 
 ## How a replanned motion runs
 
@@ -142,6 +146,10 @@ $E trial --number 0 --seed 117 --directory $D/stuck \
 # the same, but a stuck arm retracts to its last clear joint state first
 $E trial --number 0 --seed 117 --directory $D/retract \
     --collision-avoidance --on-stagnation --retract-to last-clear-state
+# stuck motions are recovered by flipping the elbow instead of planning with OMPL
+$E trial --number 0 --seed 117 --directory $D/flip \
+    --collision-avoidance --on-stagnation --elbow-flip [--no-retrace] \
+    [--joint-limit-margin 0.7853981633974483]
 ```
 
 - `--video <file>.mp4` records the trial with MuJoCo. The file is written even when
@@ -290,6 +298,9 @@ Every trial starts with both arms parked.
 | `goal_sampling_seed` | 0 | seed of the seeds |
 | `distinct_goal_distance` | 0.05 rad | goal configurations closer than this count as one |
 
+The elbow flip takes its joint limit margin from `ElbowFlipSettings` (default π/4,
+`--joint-limit-margin`).
+
 ## Output files
 
 Every `record` or `replan` run writes into its output directory:
@@ -301,6 +312,57 @@ Every `record` or `replan` run writes into its output directory:
 | `trials/trial_NNN.collisions.jsonl` | one `IllegalJointState` per line: the 12 arm joint positions, the joints of the colliding arms, the collision kind, the two bodies, the penetration depth, the motion (`MotionLabel`: stage, index in the stage, action, motion type) |
 | `trials/trial_NNN.replanning.jsonl` | one replanned motion per line: its label, where the arm retracted to, the planned waypoints |
 | `trials/trial_NNN.log`, `.errors.log` | the trial process's output and error streams |
+| `trials.sqlite` | the review database of the run (see *Reviewing the trials*) |
+| `../environments.sqlite` | the worlds the runs of the series start from, with their meshes, each stored once and shared by every run in the series directory |
+
+### Reviewing the trials (`trials.sqlite`)
+
+Every `record` or `replan` run records its trials into `<output>/trials.sqlite`, through
+the ORM interface of `experiments` (`experiments.trial_review`, which knows nothing of
+this experiment):
+
+- `RecordedRun`: the run's name, command line and commit, and which world of
+  `environments.sqlite` its trials start from. The nominal workcell is stored there once
+  per series (about 36 MB, mostly meshes), under a name that changes when its bodies,
+  shapes or connections change.
+- `RecordedTrial`, one per trial:
+  - its number;
+  - its failure (the type and message of the error);
+  - its duration in simulated time;
+  - its attributes: the seed, the counts of illegal joint states and replanned motions,
+    and the layout values that differ from the nominal ones.
+- Per motion plan (`RecordedPlan`, one per stage): every node with its parent and class,
+  and the life cycle and observation states at every tick they changed at.
+- `WorldSample`: every degree of freedom of the world every `--ticks-per-sample` ticks
+  (default 5, 0.25 s), and at the first and last tick of every plan.
+- `BodyAttachment`: every fixed connection at the start, and every one that changes later,
+  such as the cable moving to a gripper.
+
+A trial with the default sampling takes about 0.2 to 0.5 MB, depending on its length. An empty database is about 10 MB:
+the empty tables of every mapped class.
+
+```bash
+python -m experiments.trial_review <output>/trials.sqlite
+```
+
+The window lists the trials in a sortable table. Choosing one shows:
+
+- the Gantt chart of all its plans, with life cycle (top) and observation (bottom) per
+  node, scrolled to the plan running at the time shown;
+- the world replayed with MuJoCo. Dragging orbits the camera and the wheel zooms.
+
+The slider steps through the recorded samples. *Play* runs at 0.25x to 10x, and clicking
+the chart jumps to that time. The line under the slider says how densely the trial was
+recorded. The view always shows the latest sample at or before the time chosen.
+
+The replay works in any world stored as a `RecordedEnvironment`. The trial's degrees of
+freedom are written by name. A body whose fixed connection differs from the stored world
+(the perturbed post, the cable once it is grasped) floats freely in the replay and is
+placed by its recorded parent and pose. Changes of joints other than fixed connections
+are not recorded.
+
+`python -m experiments.daisy_cable_replanning trial ... --database <run>/trials.sqlite
+[--ticks-per-sample N]` records a single trial into an existing run database.
 
 ### Repeated poses
 
@@ -433,6 +495,46 @@ HandledOnFailure
 
 Series 8 and 9 ran with `--retract-when-stuck`, which is `--retract-to
 last-clear-state` today.
+
+### Flipping the elbow instead of planning (`--elbow-flip`)
+
+With `--elbow-flip` (`elbow_flip.py`), a stuck arm does not plan with OMPL. It moves its
+elbow to the other side of the line from shoulder to wrist, with the tool frame back at
+the pose it had before the flip, and the pose goal runs again from there.
+
+- `ElbowFlip` computes the flipped configurations of the UR5e arm in closed form. The
+  elbow goes from q3 to -q3, the shoulder lift turns by
+  `2·atan2(a3·sin q3, a2 + a3·cos q3)`, and the first wrist joint keeps the sum of the
+  three parallel joints. a2 and a3 are read from the joint origins.
+- Each moved joint keeps `--joint-limit-margin` (default π/4) from its limits. Every
+  whole number of full turns of the shoulder lift and the first wrist joint that keeps
+  the margin is a candidate, and the nearest comes first. The elbow (±π) only allows
+  the flip if |q3| ≤ π - margin.
+- `ElbowFlipPath` moves the arm in a straight line in joint space to the first candidate
+  whose line is free of collisions. It checks the line as densely as the planner checks
+  its paths, against the planner's pairs (the cable left out), and follows it with the
+  arm's collision avoidance off. The tool leaves its pose during the flip: the arm
+  passes through the stretched elbow.
+- The trial fails if no candidate keeps the margin (`NoElbowFlipWithinJointLimits`) or
+  every line collides (`NoCollisionFreeElbowFlip`), or if both grippers are closed
+  (`BothHandsHoldTheCable`). One closed gripper is allowed.
+- By default, the arm first retraces its last `retraced_control_cycles` control cycles
+  with `RetraceRecentJointStates`, with Giskard's collision avoidance on, as the
+  `daisy_retrace_demo` of `feature/retrace-recent-joint-states` uses it. With
+  `--no-retrace`, the elbow flips where the arm got stuck.
+
+```
+HandledOnFailure
+├── handled:  StoppedWhenTrue (Stalled), around the pose goal, next to RecentJointStates
+│             unless --no-retrace
+└── strategy: RecoveryByInsertion, inserting before the goal
+              Sequence
+              ├── RetraceRecentJointStates   (avoidance on; left out with --no-retrace)
+              └── ElbowFlipPath              (avoidance of the arm off)
+```
+
+Series 12 (`series_12_elbow_flip/run.sh`, seeds 0 to 199) compares the flip with OMPL
+and with a fresh baseline.
 
 ### Running it once, also on the real robot (`stuck_motion_demo.py`)
 

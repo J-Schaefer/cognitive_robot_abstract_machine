@@ -1015,14 +1015,35 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
         )
         return copy
 
-    def _stalled(self, monitored_node: StatechartNode) -> Stalled:
+    def _stopped_once_stalled(
+        self, *, monitored_node: StatechartNode
+    ) -> StoppedWhenTrue:
         """
-        :return: The monitor turning True once the node stops approaching its goal.
+        :return: The node, stopped once it stops approaching its goal.
         """
-        return Stalled(
-            name="no longer progressing",
+        return StoppedWhenTrue(
+            monitor=Stalled(
+                name="no longer progressing",
+                monitored_node=monitored_node,
+                timeout=timedelta(seconds=self.parameters.stagnation_timeout),
+            ),
             monitored_node=monitored_node,
-            timeout=timedelta(seconds=self.parameters.stagnation_timeout),
+        )
+
+    def _stopped_once_stalled_remembering_its_path(
+        self, *, goal: CartesianPose, path_monitor: StatechartNode
+    ) -> StoppedWhenTrue:
+        """
+        :param path_monitor: The monitor remembering the joint states the goal passes.
+        :return: The goal running next to the monitor, stopped once it stops
+            approaching its pose.
+        """
+        return self._stopped_once_stalled(
+            monitored_node=Parallel(
+                name=f"{goal.name} remembering its path",
+                nodes=[goal, path_monitor],
+                minimum_success=1,
+            )
         )
 
 
@@ -1153,21 +1174,13 @@ class StagnationReplanning(InsertedRecoveryReplanning):
         goal = replanned.goal
         if self.retract_target is None:
             return MonitoredGoalWithRecovery(
-                monitored_goal=StoppedWhenTrue(
-                    monitor=self._stalled(goal), monitored_node=goal
-                ),
+                monitored_goal=self._stopped_once_stalled(monitored_node=goal),
                 recovery_steps=[planned_path],
             )
         retract = self._retract(replanned, path.planner)
-        goal_remembering_its_path = Parallel(
-            name=f"{goal.name} remembering its path",
-            nodes=[goal, retract.monitor],
-            minimum_success=1,
-        )
         return MonitoredGoalWithRecovery(
-            monitored_goal=StoppedWhenTrue(
-                monitor=self._stalled(goal_remembering_its_path),
-                monitored_node=goal_remembering_its_path,
+            monitored_goal=self._stopped_once_stalled_remembering_its_path(
+                goal=goal, path_monitor=retract.monitor
             ),
             recovery_steps=[
                 (

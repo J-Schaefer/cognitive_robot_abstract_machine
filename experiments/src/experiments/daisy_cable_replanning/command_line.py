@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import os
 import sys
 from argparse import ArgumentParser, Namespace
 from pathlib import Path
 
 from experiments.daisy_cable_replanning.curation import KeptDatabase
+from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
 from experiments.daisy_cable_replanning.joint_state_browser import JointStateBrowser
 from experiments.daisy_cable_replanning.joint_state_metrics import (
     SeriesJointStateMetrics,
@@ -22,10 +22,12 @@ from experiments.daisy_cable_replanning.trials import (
     CableDemoExperiment,
     CableDemoTrial,
     Command,
-    EnvironmentVariable,
     TrialFiles,
     TrialOption,
+    TrialRecording,
 )
+from experiments.trial_review.database import DatabaseFileName
+from experiments.trial_review.world_view import restart_with_egl_rendering
 from experiments.daisy_cable_replanning.video import ReplanningVideo
 
 # %% command line
@@ -47,8 +49,10 @@ def run_from_command_line() -> None:
                 collision_avoidance=arguments.collision_avoidance,
                 replans_on_stagnation=arguments.replans_on_stagnation,
                 retract_target=arguments.retract_target,
+                elbow_flip=_elbow_flip(arguments),
                 removes_duplicate_poses=arguments.removes_duplicate_poses,
                 duplicate_tolerance=arguments.duplicate_tolerance,
+                ticks_per_sample=arguments.ticks_per_sample,
             ).run()
         case Command.SUMMARIZE:
             _summarize(arguments)
@@ -65,26 +69,10 @@ def run_from_command_line() -> None:
         case Command.VIDEO:
             print(_video(arguments).record())
         case Command.BROWSE:
-            _with_egl_rendering()
+            restart_with_egl_rendering()
             sys.exit(JointStateBrowser.run(arguments.recorded, arguments.permanent))
         case Command.TRIAL:
             _trial(arguments).run()
-
-
-def _with_egl_rendering() -> None:
-    """
-    Run this command again with MuJoCo's EGL backend, if no backend was chosen.
-
-    MuJoCo chooses its OpenGL backend when it is imported, which happened before the
-    command line was read, and only EGL renders offscreen next to a Qt window.
-    """
-    if os.environ.get(EnvironmentVariable.MUJOCO_GRAPHICS_BACKEND):
-        return
-    os.execve(
-        sys.executable,
-        [sys.executable, *sys.orig_argv[1:]],
-        {**os.environ, EnvironmentVariable.MUJOCO_GRAPHICS_BACKEND: "egl"},
-    )
 
 
 def _summarize(arguments: Namespace) -> None:
@@ -123,6 +111,7 @@ def _video(arguments: Namespace) -> ReplanningVideo:
         collision_avoidance=arguments.collision_avoidance,
         replans_on_stagnation=arguments.replans_on_stagnation,
         retract_target=arguments.retract_target,
+        elbow_flip=_elbow_flip(arguments),
     )
 
 
@@ -139,6 +128,27 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         collision_avoidance=arguments.collision_avoidance,
         replans_on_stagnation=arguments.replans_on_stagnation,
         retract_target=arguments.retract_target,
+        elbow_flip=_elbow_flip(arguments),
+        recording=(
+            None
+            if arguments.database is None
+            else TrialRecording(
+                database=arguments.database,
+                ticks_per_sample=arguments.ticks_per_sample,
+            )
+        ),
+    )
+
+
+def _elbow_flip(arguments: Namespace) -> ElbowFlipSettings | None:
+    """
+    :return: How the arguments recover a stuck motion by an elbow flip, or ``None`` if
+        they do not.
+    """
+    if not arguments.flips_elbow:
+        return None
+    return ElbowFlipSettings(
+        retraces=arguments.retraces, joint_limit_margin=arguments.joint_limit_margin
     )
 
 
@@ -180,8 +190,19 @@ def _parser() -> ArgumentParser:
             help="largest joint difference in radians at which two states count as "
             f"the same pose (default: {CableDemoExperiment.duplicate_tolerance})",
         )
+        experiment.add_argument(
+            TrialOption.TICKS_PER_SAMPLE,
+            type=int,
+            default=CableDemoExperiment.ticks_per_sample,
+            help="how many ticks apart the trials record the world for review in "
+            f"<output>/{DatabaseFileName.TRIALS} (default: "
+            f"{CableDemoExperiment.ticks_per_sample})",
+        )
     record.set_defaults(
-        illegal_joint_states=[], replans_on_stagnation=False, retract_target=None
+        illegal_joint_states=[],
+        replans_on_stagnation=False,
+        retract_target=None,
+        flips_elbow=False,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
     trigger.add_argument(
@@ -273,6 +294,15 @@ def _parser() -> ArgumentParser:
         TrialOption.ILLEGAL_JOINT_STATES, type=Path, nargs="+", default=[]
     )
     trial.add_argument(TrialOption.VIDEO, type=Path, default=None)
+    trial.add_argument(
+        TrialOption.DATABASE,
+        type=Path,
+        default=None,
+        help="review database of the run to record the trial in",
+    )
+    trial.add_argument(
+        TrialOption.TICKS_PER_SAMPLE, type=int, default=TrialRecording.ticks_per_sample
+    )
     trial.add_argument(TrialOption.COLLISION_AVOIDANCE, action="store_true")
     trial.add_argument(
         TrialOption.ON_STAGNATION, dest="replans_on_stagnation", action="store_true"
@@ -286,5 +316,27 @@ def _parser() -> ArgumentParser:
             default=None,
             help="retract a stuck arm along its path to this joint state before "
             f"replanning; use with {TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.ELBOW_FLIP,
+            dest="flips_elbow",
+            action="store_true",
+            help="recover a stuck arm by flipping its elbow instead of planning a path "
+            f"with OMPL; use with {TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.NO_RETRACE,
+            dest="retraces",
+            action="store_false",
+            help="flip the elbow where the arm got stuck, without retracing its recent "
+            f"joint states first; use with {TrialOption.ELBOW_FLIP}",
+        )
+        command.add_argument(
+            TrialOption.JOINT_LIMIT_MARGIN,
+            type=float,
+            default=ElbowFlipSettings.joint_limit_margin,
+            help="distance in radians the joints an elbow flip moves keep from their "
+            f"limits (default: {ElbowFlipSettings.joint_limit_margin:.4f}); use with "
+            f"{TrialOption.ELBOW_FLIP}",
         )
     return parser

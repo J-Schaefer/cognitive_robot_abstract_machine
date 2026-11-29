@@ -12,7 +12,6 @@ from coraplex.plans.context_extensions import RobotAccess
 from cramph.composites import (
     CompositeNodeChoosingItsChild,
     ChildChooser,
-    StoppedWhenTrue,
     TryInOrder,
 )
 from cramph.node import StatechartNode
@@ -110,7 +109,7 @@ class StuckMotionReplanning(ReplanningTransformation):
         return TryInOrder(
             name=goal.name,
             nodes=[
-                StoppedWhenTrue(monitor=self._stalled(goal), monitored_node=goal),
+                self._stopped_once_stalled(monitored_node=goal),
                 JointPathToPose(
                     name="planned joint path to the goal pose",
                     tip_link=goal.tip_link,
