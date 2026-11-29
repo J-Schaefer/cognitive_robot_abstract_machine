@@ -50,6 +50,7 @@ def run_from_command_line() -> None:
                 replans_on_stagnation=arguments.replans_on_stagnation,
                 retract_target=arguments.retract_target,
                 elbow_flip=_elbow_flip(arguments),
+                replanning_parameters=_replanning_parameters(arguments),
                 removes_duplicate_poses=arguments.removes_duplicate_poses,
                 duplicate_tolerance=arguments.duplicate_tolerance,
                 ticks_per_sample=arguments.ticks_per_sample,
@@ -112,6 +113,7 @@ def _video(arguments: Namespace) -> ReplanningVideo:
         replans_on_stagnation=arguments.replans_on_stagnation,
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
+        replanning_parameters=_replanning_parameters(arguments),
     )
 
 
@@ -129,11 +131,22 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         replans_on_stagnation=arguments.replans_on_stagnation,
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
+        replanning_parameters=_replanning_parameters(arguments),
         recording=(
             TrialRecording(ticks_per_sample=arguments.ticks_per_sample)
             if arguments.records
             else None
         ),
+    )
+
+
+def _replanning_parameters(arguments: Namespace) -> ReplanningParameters:
+    """
+    :return: The replanning parameters the arguments set, the defaults otherwise.
+    """
+    return ReplanningParameters(
+        stall_waits_for_joints=arguments.stall_waits_for_joints,
+        joint_standstill_velocity=arguments.joint_standstill_velocity,
     )
 
 
@@ -200,6 +213,8 @@ def _parser() -> ArgumentParser:
         replans_on_stagnation=False,
         retract_target=None,
         flips_elbow=False,
+        stall_waits_for_joints=False,
+        joint_standstill_velocity=ReplanningParameters.joint_standstill_velocity,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
     trigger.add_argument(
@@ -314,6 +329,21 @@ def _parser() -> ArgumentParser:
             default=None,
             help="retract a stuck arm along its path to this joint state before "
             f"replanning; use with {TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.STALL_WAITS_FOR_JOINTS,
+            dest="stall_waits_for_joints",
+            action="store_true",
+            help="count a motion as stuck only while every joint of its arm stands "
+            f"still; use with {TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.JOINT_STANDSTILL_VELOCITY,
+            type=float,
+            default=ReplanningParameters.joint_standstill_velocity,
+            help="speed in rad/s at or below which a joint stands still (default: "
+            f"{ReplanningParameters.joint_standstill_velocity}); use with "
+            f"{TrialOption.STALL_WAITS_FOR_JOINTS}",
         )
         command.add_argument(
             TrialOption.ELBOW_FLIP,

@@ -121,6 +121,8 @@ class TrialOption(StrEnum):
     ELBOW_FLIP = "--elbow-flip"
     NO_RETRACE = "--no-retrace"
     JOINT_LIMIT_MARGIN = "--joint-limit-margin"
+    STALL_WAITS_FOR_JOINTS = "--stall-waits-for-joints"
+    JOINT_STANDSTILL_VELOCITY = "--joint-standstill-velocity"
     VIDEO = "--video"
     RECORD = "--record"
     TICKS_PER_SAMPLE = "--ticks-per-sample"
@@ -351,6 +353,13 @@ class CableDemoTrial:
     Where the trial is recorded for review, or ``None`` to not record it.
     """
 
+    replanning_parameters: ReplanningParameters = field(
+        default_factory=ReplanningParameters
+    )
+    """
+    When a motion gives way to a recovery and how the recovery is planned.
+    """
+
     @property
     def command_line(self) -> list[str]:
         """
@@ -389,6 +398,12 @@ class CableDemoTrial:
             ]
             if not self.elbow_flip.retraces:
                 arguments.append(TrialOption.NO_RETRACE)
+        if self.replanning_parameters.stall_waits_for_joints:
+            arguments += [
+                TrialOption.STALL_WAITS_FOR_JOINTS,
+                TrialOption.JOINT_STANDSTILL_VELOCITY,
+                repr(self.replanning_parameters.joint_standstill_velocity),
+            ]
         if self.recording is not None:
             arguments += [
                 TrialOption.RECORD,
@@ -591,14 +606,14 @@ class CableDemoTrial:
                     illegal_joint_states=IllegalJointStateDatabase.load_merged(
                         self.illegal_joint_states
                     ),
-                    parameters=ReplanningParameters(),
+                    parameters=self.replanning_parameters,
                     replanning_log=replanning_log,
                 )
             ]
         if self.replans_on_stagnation and self.elbow_flip is not None:
             return [
                 ElbowFlipReplanning(
-                    parameters=ReplanningParameters(),
+                    parameters=self.replanning_parameters,
                     replanning_log=replanning_log,
                     settings=self.elbow_flip,
                 )
@@ -606,7 +621,7 @@ class CableDemoTrial:
         if self.replans_on_stagnation:
             return [
                 StagnationReplanning(
-                    parameters=ReplanningParameters(),
+                    parameters=self.replanning_parameters,
                     replanning_log=replanning_log,
                     retract_target=self.retract_target,
                 )
@@ -725,6 +740,13 @@ class CableDemoExperiment:
     How many ticks apart the trials record the world's degrees of freedom for review.
     """
 
+    replanning_parameters: ReplanningParameters = field(
+        default_factory=ReplanningParameters
+    )
+    """
+    When a motion gives way to a recovery and how the recovery is planned.
+    """
+
     @property
     def database_path(self) -> Path:
         """
@@ -759,6 +781,7 @@ class CableDemoExperiment:
                 replans_on_stagnation=self.replans_on_stagnation,
                 retract_target=self.retract_target,
                 elbow_flip=self.elbow_flip,
+                replanning_parameters=self.replanning_parameters,
                 recording=TrialRecording(ticks_per_sample=self.ticks_per_sample),
             )
             for number in range(self.trials)

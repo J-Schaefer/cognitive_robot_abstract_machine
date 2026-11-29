@@ -147,6 +147,18 @@ class ReplanningParameters:
     it gives way to a planned path, when stagnation triggers replanning.
     """
 
+    stall_waits_for_joints: bool = False
+    """
+    Whether a motion only counts as not approaching its target while every joint of its
+    arm stands still, when stagnation triggers replanning.
+    """
+
+    joint_standstill_velocity: float = 0.01
+    """
+    Speed in rad/s at or below which a joint counts as standing still, with
+    :attr:`stall_waits_for_joints`.
+    """
+
     retract_clearance: float = 0.0
     """
     Distance in metres, on top of the buffer zone of each pair of bodies, that the arm's
@@ -1016,25 +1028,35 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
         return copy
 
     def _stopped_once_stalled(
-        self, *, monitored_node: StatechartNode
+        self, *, monitored_node: StatechartNode, arm: Arm
     ) -> StoppedWhenTrue:
         """
-        :return: The node, stopped once it stops approaching its goal.
+        :param arm: The arm the node moves.
+        :return: The node, stopped once it stops approaching its goal, and, with
+            :attr:`ReplanningParameters.stall_waits_for_joints`, the arm's joints stand
+            still.
         """
         return StoppedWhenTrue(
             monitor=Stalled(
                 name="no longer progressing",
                 monitored_node=monitored_node,
                 timeout=timedelta(seconds=self.parameters.stagnation_timeout),
+                moving_degrees_of_freedom=(
+                    [connection.dof for connection in arm.active_connections]
+                    if self.parameters.stall_waits_for_joints
+                    else []
+                ),
+                standstill_velocity=self.parameters.joint_standstill_velocity,
             ),
             monitored_node=monitored_node,
         )
 
     def _stopped_once_stalled_remembering_its_path(
-        self, *, goal: CartesianPose, path_monitor: StatechartNode
+        self, *, goal: CartesianPose, path_monitor: StatechartNode, arm: Arm
     ) -> StoppedWhenTrue:
         """
         :param path_monitor: The monitor remembering the joint states the goal passes.
+        :param arm: The arm the goal moves.
         :return: The goal running next to the monitor, stopped once it stops
             approaching its pose.
         """
@@ -1043,7 +1065,8 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
                 name=f"{goal.name} remembering its path",
                 nodes=[goal, path_monitor],
                 minimum_success=1,
-            )
+            ),
+            arm=arm,
         )
 
 
@@ -1174,13 +1197,15 @@ class StagnationReplanning(InsertedRecoveryReplanning):
         goal = replanned.goal
         if self.retract_target is None:
             return MonitoredGoalWithRecovery(
-                monitored_goal=self._stopped_once_stalled(monitored_node=goal),
+                monitored_goal=self._stopped_once_stalled(
+                    monitored_node=goal, arm=replanned.arm
+                ),
                 recovery_steps=[planned_path],
             )
         retract = self._retract(replanned, path.planner)
         return MonitoredGoalWithRecovery(
             monitored_goal=self._stopped_once_stalled_remembering_its_path(
-                goal=goal, path_monitor=retract.monitor
+                goal=goal, path_monitor=retract.monitor, arm=replanned.arm
             ),
             recovery_steps=[
                 (

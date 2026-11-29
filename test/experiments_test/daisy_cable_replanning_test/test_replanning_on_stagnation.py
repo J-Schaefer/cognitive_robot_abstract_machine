@@ -31,7 +31,16 @@ from experiments.daisy_cable_replanning.replanning import (
     RetractTarget,
     StagnationReplanning,
 )
-from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
+from experiments.daisy_cable_replanning.command_line import (
+    _parser,
+    _replanning_parameters,
+)
+from experiments.daisy_cable_replanning.trials import (
+    CableDemoTrial,
+    Command,
+    TrialFiles,
+)
+from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.collision_checking.collision_matrix import (
@@ -230,6 +239,72 @@ def test_stagnation_replanning_puts_a_copy_of_the_goal_under_failure_handling(
     assert [(goal.goal_pose, goal.tip_link) for goal in goals] == [
         (original.goal_pose, original.tip_link)
     ]
+
+
+@pytest.mark.parametrize("stall_waits_for_joints", [True, False])
+def test_stall_waits_for_the_arm_joints_if_asked(
+    parked_daisy_world: World, tmp_path: Path, stall_waits_for_joints: bool
+):
+    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    plan = Sequence(
+        nodes=[
+            CartesianPose(
+                tip_link=robot.right_arm.end_effector.tool_frame,
+                goal_pose=Pose(reference_frame=parked_daisy_world.root),
+            )
+        ]
+    )
+    parameters = ReplanningParameters(
+        stall_waits_for_joints=stall_waits_for_joints, joint_standstill_velocity=0.02
+    )
+    executor = KinematicallySimulatedPlanExecutor(
+        context=StatechartContext.with_extensions(
+            world=parked_daisy_world,
+            extensions=[
+                RobotAccess(robot=robot),
+                PlanRewriting(
+                    transformations=[
+                        StagnationReplanning(
+                            parameters=parameters,
+                            replanning_log=ReplanningLog(
+                                path=tmp_path / "log.jsonl",
+                                trial=0,
+                                motion_tracker=ActiveMotionTracker(),
+                            ),
+                        )
+                    ]
+                ),
+            ],
+        )
+    )
+    statechart = Statechart(context=executor.context)
+    statechart.add_node(node=plan)
+
+    executor.prepare(statechart)
+
+    (stalled,) = [node for node in plan.descendants if isinstance(node, Stalled)]
+    assert stalled.moving_degrees_of_freedom == (
+        [connection.dof for connection in robot.right_arm.active_connections]
+        if stall_waits_for_joints
+        else []
+    )
+    assert stalled.standstill_velocity == parameters.joint_standstill_velocity
+
+
+def test_trial_command_line_carries_the_stall_parameters(tmp_path: Path):
+    parameters = ReplanningParameters(
+        stall_waits_for_joints=True, joint_standstill_velocity=0.02
+    )
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        replans_on_stagnation=True,
+        replanning_parameters=parameters,
+    )
+    arguments = trial.command_line[trial.command_line.index(Command.TRIAL) :]
+
+    assert _replanning_parameters(_parser().parse_args(arguments)) == parameters
 
 
 def test_a_goal_that_does_not_allow_replanning_is_left_as_it_is(

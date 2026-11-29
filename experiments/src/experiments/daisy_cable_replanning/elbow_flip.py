@@ -318,7 +318,7 @@ class ElbowFlipReplanning(InsertedRecoveryReplanning):
         if not self.settings.retraces:
             return MonitoredGoalWithRecovery(
                 monitored_goal=self._stopped_once_stalled(
-                    monitored_node=replanned.goal
+                    monitored_node=replanned.goal, arm=replanned.arm
                 ),
                 recovery_steps=[flip],
             )
@@ -329,7 +329,9 @@ class ElbowFlipReplanning(InsertedRecoveryReplanning):
         )
         return MonitoredGoalWithRecovery(
             monitored_goal=self._stopped_once_stalled_remembering_its_path(
-                goal=replanned.goal, path_monitor=recent_joint_states
+                goal=replanned.goal,
+                path_monitor=recent_joint_states,
+                arm=replanned.arm,
             ),
             recovery_steps=[
                 RetraceRecentJointStates(

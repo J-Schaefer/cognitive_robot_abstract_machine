@@ -7,7 +7,10 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
-from experiments.daisy_cable_replanning.replanning import RetractTarget
+from experiments.daisy_cable_replanning.replanning import (
+    ReplanningParameters,
+    RetractTarget,
+)
 from experiments.daisy_cable_replanning.summary import ExperimentOutcome
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
 from PIL import Image, ImageDraw, ImageFont
@@ -154,6 +157,13 @@ class ReplanningVideo:
     with OMPL instead.
     """
 
+    replanning_parameters: ReplanningParameters = field(
+        default_factory=ReplanningParameters
+    )
+    """
+    When a motion gives way to a recovery and how the recovery is planned.
+    """
+
     @staticmethod
     def first_improved_seed(
         baseline: ExperimentOutcome, replanning: ExperimentOutcome
@@ -225,6 +235,7 @@ class ReplanningVideo:
             replans_on_stagnation=replans and self.replans_on_stagnation,
             retract_target=self.retract_target if replans else None,
             elbow_flip=self.elbow_flip if replans else None,
+            replanning_parameters=self.replanning_parameters,
             collision_avoidance=self.collision_avoidance,
             video=directory / f"{name}.mp4",
         )

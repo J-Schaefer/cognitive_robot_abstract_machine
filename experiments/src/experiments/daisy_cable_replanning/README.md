@@ -295,6 +295,8 @@ Every trial starts with both arms parked.
 | `goal_seed_spread` | π | largest joint offset of a seed |
 | `retract_clearance` | 0 m | with `--retract-to last-clear-state`: distance on top of each pair's buffer zone that the retracted-to state keeps |
 | `retraced_control_cycles` | 200 | with `--retract-to recent-steps`: how many of its latest control cycles a stuck arm retraces |
+| `stall_waits_for_joints` | off | `--stall-waits-for-joints`: a motion counts as stuck only while every joint of its arm stands still, so a stall is not declared while the joints are still moving |
+| `joint_standstill_velocity` | 0.01 rad/s | `--joint-standstill-velocity`: speed at or below which a joint stands still |
 | `goal_sampling_seed` | 0 | seed of the seeds |
 | `distinct_goal_distance` | 0.05 rad | goal configurations closer than this count as one |
 

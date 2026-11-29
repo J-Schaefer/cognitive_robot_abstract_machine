@@ -109,7 +109,7 @@ class StuckMotionReplanning(ReplanningTransformation):
         return TryInOrder(
             name=goal.name,
             nodes=[
-                self._stopped_once_stalled(monitored_node=goal),
+                self._stopped_once_stalled(monitored_node=goal, arm=replanned.arm),
                 JointPathToPose(
                     name="planned joint path to the goal pose",
                     tip_link=goal.tip_link,
