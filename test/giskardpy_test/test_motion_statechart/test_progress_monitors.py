@@ -43,7 +43,13 @@ from semantic_digital_twin.world import World
 from giskardpy.motion_control import MotionControl
 from cramph.context import StatechartContext
 from cramph.executor import StatechartExecutor
-from semantic_digital_twin.world_description.connections import OmniDrive
+from semantic_digital_twin.world_description.connections import (
+    OmniDrive,
+    PrismaticConnection,
+)
+from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
+from semantic_digital_twin.datastructures.joint_state import JointState
+from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
 from giskardpy.motion_statechart.context import MotionControlContext
 from ..motion_control_context import add_to_statechart_with_motion_control
 
@@ -1108,3 +1114,102 @@ class TestTrajectoryProgress:
 
         recorded = tick_until_end_recording(executor, motion_statechart, [progressing])
         assert ObservationStateValue.FALSE not in recorded[progressing]
+
+
+# %% moving degrees of freedom
+
+
+@dataclass(kw_only=True)
+class ObservationsWhileAJointMoves:
+    """
+    The observations of a node watching a node with nothing to converge, while a
+    prismatic joint moves 2 m and after it arrived.
+    """
+
+    while_moving: list[float]
+    """
+    The observations while the joint moves.
+    """
+
+    after_arriving: list[float]
+    """
+    The observations for four times the stall timeout after the joint arrived, which
+    leaves it time to slow down to a standstill first.
+    """
+
+    cycles_per_timeout: int
+    """
+    How many control cycles the stall timeout lasts.
+    """
+
+    @classmethod
+    def recorded_in(
+        cls, *, world: World, moving_degrees_of_freedom: list[DegreeOfFreedom]
+    ) -> ObservationsWhileAJointMoves:
+        """
+        :param world: A world of one prismatic joint without position limits.
+        :param moving_degrees_of_freedom: The degrees of freedom the watching node is
+            told to watch.
+        """
+        connection = world.get_connections_by_type(PrismaticConnection)[0]
+        move = JointPositionList(
+            goal_state=JointState.from_mapping(mapping={connection: 2.0})
+        )
+        nothing_to_converge = ConstFalseNode()
+        progressing = StillProgressing(
+            monitored_node=nothing_to_converge,
+            timeout=STALL_TIMEOUT,
+            moving_degrees_of_freedom=moving_degrees_of_freedom,
+        )
+        motion_control = MotionControl()
+        executor = StatechartExecutor(
+            context=StatechartContext(world=world), extensions=[motion_control]
+        )
+        motion_statechart = Statechart(context=executor.context)
+        motion_statechart.add_nodes(nodes=[move, nothing_to_converge, progressing])
+        executor.compile(statechart=motion_statechart)
+        recorded = cls(
+            while_moving=[],
+            after_arriving=[],
+            cycles_per_timeout=ceil(
+                STALL_TIMEOUT / motion_control.qp_controller_config.control_time_step
+            ),
+        )
+        while len(recorded.after_arriving) < 4 * recorded.cycles_per_timeout:
+            executor.tick()
+            if move.observation_state == ObservationStateValue.TRUE:
+                recorded.after_arriving.append(progressing.observation_state)
+            else:
+                recorded.while_moving.append(progressing.observation_state)
+        return recorded
+
+
+class TestMovingDegreesOfFreedom:
+    """
+    A watched node does not stall while a degree of freedom it is told to watch still
+    moves, and stalls once that degree of freedom stands still.
+    """
+
+    def test_a_watched_degree_of_freedom_that_moves_keeps_the_node_progressing(
+        self, *, prismatic_world_no_position_limits: World
+    ):
+        world = prismatic_world_no_position_limits
+        connection = world.get_connections_by_type(PrismaticConnection)[0]
+
+        recorded = ObservationsWhileAJointMoves.recorded_in(
+            world=world, moving_degrees_of_freedom=[connection.dof]
+        )
+
+        assert len(recorded.while_moving) > 2 * recorded.cycles_per_timeout
+        # The first tick starts the stall timer, which observes nothing before it.
+        assert ObservationStateValue.FALSE not in recorded.while_moving[2:]
+        assert recorded.after_arriving[-1] == ObservationStateValue.FALSE
+
+    def test_without_watched_degrees_of_freedom_the_node_stalls_while_a_joint_moves(
+        self, *, prismatic_world_no_position_limits: World
+    ):
+        recorded = ObservationsWhileAJointMoves.recorded_in(
+            world=prismatic_world_no_position_limits, moving_degrees_of_freedom=[]
+        )
+
+        assert ObservationStateValue.FALSE in recorded.while_moving

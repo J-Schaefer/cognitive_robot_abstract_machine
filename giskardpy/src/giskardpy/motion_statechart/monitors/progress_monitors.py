@@ -34,6 +34,7 @@ from cramph.node import (
 )
 from giskardpy.motion_statechart.graph_node import ConvergingTask, MotionStatechartNode
 from cramph.monitors import CountSimulationTimeSeconds
+from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 
 # %% watching tasks
 
@@ -404,6 +405,40 @@ class AnyMonitoredTaskShortOfItsGoal(EndedByOwner, MotionStatechartNode):
         )
 
 
+# %% watching degrees of freedom
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class AnyDegreeOfFreedomMoving(EndedByOwner, MotionStatechartNode):
+    """
+    Turns ``True`` while at least one of :attr:`degrees_of_freedom` moves faster than
+    :attr:`standstill_velocity`.
+    """
+
+    degrees_of_freedom: list[DegreeOfFreedom]
+    """
+    The degrees of freedom whose velocities are watched.
+    """
+
+    standstill_velocity: float = 0.01
+    """
+    Speed, in the units of a degree of freedom per second, at or below which it counts
+    as standing still.
+    """
+
+    def build_artifacts(self) -> NodeArtifacts:
+        return NodeArtifacts(
+            observation=sm.logic_any(
+                sm.abs(
+                    sm.Vector(
+                        [dof.variables.velocity for dof in self.degrees_of_freedom]
+                    )
+                )
+                > self.standstill_velocity
+            )
+        )
+
+
 # %% watching a whole goal
 
 
@@ -435,6 +470,20 @@ class StillProgressing(EndedByOwner, CompositeNode):
     """
     Rate below which a task counts as not approaching its goal, as a fraction of that
     task's own threshold per second.
+    """
+
+    moving_degrees_of_freedom: list[DegreeOfFreedom] = field(default_factory=list)
+    """
+    Degrees of freedom whose motion counts as progress: while one of them moves faster
+    than :attr:`standstill_velocity`, the stall timer is held at zero.
+
+    Empty to judge progress by the converging tasks alone.
+    """
+
+    standstill_velocity: float = 0.01
+    """
+    Speed, in the units of a degree of freedom per second, at or below which one of
+    :attr:`moving_degrees_of_freedom` counts as standing still.
     """
 
     @property
@@ -507,13 +556,19 @@ class StillProgressing(EndedByOwner, CompositeNode):
         stall_monitors = self._expand_stall_detection(
             monitored_tasks=self._find_converging_tasks(node=self.monitored_node)
         )
-        timer.start_condition = sm.logic_and(
-            Scalar.const_true(), *[monitor.observes_true for monitor in stall_monitors]
-        )
-        timer.reset_condition = sm.logic_or(
-            Scalar.const_false(),
-            *[monitor.observes_false for monitor in stall_monitors],
-        )
+        stall_conditions = [monitor.observes_true for monitor in stall_monitors]
+        progress_conditions = [monitor.observes_false for monitor in stall_monitors]
+        if self.moving_degrees_of_freedom:
+            moving = AnyDegreeOfFreedomMoving(
+                name=f"{self.name}/moving",
+                degrees_of_freedom=self.moving_degrees_of_freedom,
+                standstill_velocity=self.standstill_velocity,
+            )
+            self._add_child_to_statechart(node=moving)
+            stall_conditions.append(moving.observes_false)
+            progress_conditions.append(moving.observes_true)
+        timer.start_condition = sm.logic_and(Scalar.const_true(), *stall_conditions)
+        timer.reset_condition = sm.logic_or(Scalar.const_false(), *progress_conditions)
 
     def _expand_stall_detection(
         self, *, monitored_tasks: list[ConvergingTask]

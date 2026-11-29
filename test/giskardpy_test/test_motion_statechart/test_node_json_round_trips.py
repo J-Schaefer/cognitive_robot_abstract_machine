@@ -93,6 +93,7 @@ from giskardpy.motion_statechart.monitors.overwrite_state_monitors import (
     SetSeedConfiguration,
 )
 from giskardpy.motion_statechart.monitors.progress_monitors import (
+    AnyDegreeOfFreedomMoving,
     AnyMonitoredTaskShortOfItsGoal,
     NoMonitoredTaskApproachingItsGoal,
     Stalled,
@@ -775,6 +776,13 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             lambda world: [
                 task := _joint_goal(world),
                 AnyMonitoredTaskShortOfItsGoal(monitored_tasks=[task]),
+            ],
+            WorldFixture.PR2_WORLD,
+        ),
+        NodeRoundTripCase(
+            AnyDegreeOfFreedomMoving,
+            lambda world: [
+                AnyDegreeOfFreedomMoving(degrees_of_freedom=[_connection(world).dof])
             ],
             WorldFixture.PR2_WORLD,
         ),
