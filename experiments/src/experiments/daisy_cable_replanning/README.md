@@ -339,7 +339,7 @@ this experiment):
 - `BodyAttachment`: every fixed connection at the start, and every one that changes later,
   such as the cable moving to a gripper.
 
-A trial with the default sampling takes about 0.2 to 0.5 MB, depending on its length. An empty database is about 10 MB:
+A trial with the default sampling takes about 0.2 to 0.7 MB, depending on its length. An empty database is about 10 MB:
 the empty tables of every mapped class.
 
 ```bash
