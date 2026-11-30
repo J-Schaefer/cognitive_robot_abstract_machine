@@ -92,6 +92,29 @@ class OrbitViewpoint:
             distance=distance,
         )
 
+    def panned(self, rightward: float, upward: float) -> Self:
+        """
+        :param rightward: How far the camera moves to its right, as a fraction of its
+            distance from the point.
+        :param upward: How far the camera moves up in its image, as a fraction of its
+            distance from the point.
+        :return: This viewpoint moved sideways, the point it looks at moving with it.
+        """
+        azimuth, elevation = np.radians(self.azimuth), np.radians(self.elevation)
+        forward = np.array(
+            [
+                np.cos(elevation) * np.cos(azimuth),
+                np.cos(elevation) * np.sin(azimuth),
+                np.sin(elevation),
+            ]
+        )
+        right = np.array([np.sin(azimuth), -np.cos(azimuth), 0.0])
+        up = np.cross(right, forward)
+        look_at = np.array(self.look_at) + self.distance * (
+            rightward * right + upward * up
+        )
+        return self.focused_on(look_at, self.distance)
+
     def zoomed(self, factor: float) -> Self:
         """
         :return: This viewpoint with its distance multiplied by the factor.
@@ -193,7 +216,25 @@ class WorldRendering:
 
 class WorldView(QLabel):
     """
-    An image of a rendered world; dragging orbits the camera, the mouse wheel zooms.
+    An image of a rendered world: dragging with the left button orbits the camera, with
+    the middle button pans it, with the right button zooms, as does the mouse wheel.
+    """
+
+    orbit_degrees_per_pixel: float = 0.4
+    """
+    How far dragging with the left button orbits the camera.
+    """
+
+    pan_per_pixel: float = 0.0015
+    """
+    How far dragging with the middle button moves the camera, as a fraction of its
+    distance from the point it looks at.
+    """
+
+    zoom_per_pixel: float = 1.01
+    """
+    The factor dragging down one pixel with the right button multiplies the camera's
+    distance by.
     """
 
     def __init__(self, placeholder: str):
@@ -274,9 +315,21 @@ class WorldView(QLabel):
         position = event.position().toPoint()
         movement = position - self._last_mouse_position
         self._last_mouse_position = position
-        self.viewpoint = self.viewpoint.orbited(
-            -0.4 * movement.x(), -0.4 * movement.y()
-        )
+        buttons = event.buttons()
+        if buttons & Qt.LeftButton:
+            self.viewpoint = self.viewpoint.orbited(
+                -self.orbit_degrees_per_pixel * movement.x(),
+                -self.orbit_degrees_per_pixel * movement.y(),
+            )
+        elif buttons & Qt.MiddleButton:
+            # The scene follows the mouse, so the camera moves against it.
+            self.viewpoint = self.viewpoint.panned(
+                -self.pan_per_pixel * movement.x(), self.pan_per_pixel * movement.y()
+            )
+        elif buttons & Qt.RightButton:
+            self.viewpoint = self.viewpoint.zoomed(self.zoom_per_pixel ** movement.y())
+        else:
+            return
         self.request_render()
 
     def wheelEvent(self, event: QWheelEvent) -> None:

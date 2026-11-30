@@ -352,7 +352,8 @@ The window lists the trials in a sortable table. Choosing one shows:
 
 - the Gantt chart of all its plans, with life cycle (top) and observation (bottom) per
   node, scrolled to the plan running at the time shown;
-- the world replayed with MuJoCo. Dragging orbits the camera and the wheel zooms.
+- the world replayed with MuJoCo. Dragging with the left mouse button orbits the camera,
+  with the middle button pans it, and with the right button zooms, as the wheel does.
 
 The slider steps through the recorded samples. *Play* runs at 0.25x to 10x, and clicking
 the chart jumps to that time. The line under the slider says how densely the trial was
@@ -590,7 +591,8 @@ python -m experiments.daisy_cable_replanning browse \
    the permanent file already holds are checked from the start, and marked
    *In permanent file*.
 2. Click a row to see its joint state with the robot.
-   - Drag to orbit the camera, scroll to zoom.
+   - Drag with the left button to orbit the camera, with the middle button to pan,
+     with the right button or the wheel to zoom.
    - **Focus on contact** looks closely at the deepest contact.
    - **Whole scene** looks at everything again.
    - Below the image: the motion and trial the state was recorded in, the colliding
