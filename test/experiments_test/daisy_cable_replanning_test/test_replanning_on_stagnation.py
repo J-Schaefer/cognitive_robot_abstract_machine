@@ -30,6 +30,7 @@ from experiments.daisy_cable_replanning.replanning import (
     RetractAlongRememberedPath,
     RetractTarget,
     StagnationReplanning,
+    StallWatchedJoints,
 )
 from experiments.daisy_cable_replanning.command_line import (
     _parser,
@@ -50,7 +51,7 @@ from semantic_digital_twin.collision_checking.collision_matrix import (
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionForBodies,
 )
-from semantic_digital_twin.robots.daisy import DAiSy
+from semantic_digital_twin.robots.daisy import DAiSy, DAiSyJoint
 from semantic_digital_twin.world import World
 
 pytestmark = pytest.mark.skipif(
@@ -241,9 +242,14 @@ def test_stagnation_replanning_puts_a_copy_of_the_goal_under_failure_handling(
     ]
 
 
-@pytest.mark.parametrize("stall_waits_for_joints", [True, False])
-def test_stall_waits_for_the_arm_joints_if_asked(
-    parked_daisy_world: World, tmp_path: Path, stall_waits_for_joints: bool
+@pytest.mark.parametrize(
+    "stall_watched_joints",
+    [None, StallWatchedJoints.ARM, StallWatchedJoints.ELBOW_AND_WRIST],
+)
+def test_stall_waits_for_the_chosen_arm_joints(
+    parked_daisy_world: World,
+    tmp_path: Path,
+    stall_watched_joints: StallWatchedJoints | None,
 ):
     robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
     plan = Sequence(
@@ -255,7 +261,7 @@ def test_stall_waits_for_the_arm_joints_if_asked(
         ]
     )
     parameters = ReplanningParameters(
-        stall_waits_for_joints=stall_waits_for_joints, joint_standstill_velocity=0.02
+        stall_watched_joints=stall_watched_joints, joint_standstill_velocity=0.02
     )
     executor = KinematicallySimulatedPlanExecutor(
         context=StatechartContext.with_extensions(
@@ -283,17 +289,33 @@ def test_stall_waits_for_the_arm_joints_if_asked(
     executor.prepare(statechart)
 
     (stalled,) = [node for node in plan.descendants if isinstance(node, Stalled)]
-    assert stalled.moving_degrees_of_freedom == (
-        [connection.dof for connection in robot.right_arm.active_connections]
-        if stall_waits_for_joints
-        else []
-    )
+    joints = {
+        None: [],
+        StallWatchedJoints.ARM: [
+            DAiSyJoint.RIGHT_SHOULDER_PAN,
+            DAiSyJoint.RIGHT_SHOULDER_LIFT,
+            DAiSyJoint.RIGHT_ELBOW,
+            DAiSyJoint.RIGHT_WRIST_1,
+            DAiSyJoint.RIGHT_WRIST_2,
+            DAiSyJoint.RIGHT_WRIST_3,
+        ],
+        StallWatchedJoints.ELBOW_AND_WRIST: [
+            DAiSyJoint.RIGHT_ELBOW,
+            DAiSyJoint.RIGHT_WRIST_1,
+            DAiSyJoint.RIGHT_WRIST_2,
+            DAiSyJoint.RIGHT_WRIST_3,
+        ],
+    }[stall_watched_joints]
+    assert stalled.moving_degrees_of_freedom == [
+        parked_daisy_world.get_connection_by_name(joint).dof for joint in joints
+    ]
     assert stalled.standstill_velocity == parameters.joint_standstill_velocity
 
 
 def test_trial_command_line_carries_the_stall_parameters(tmp_path: Path):
     parameters = ReplanningParameters(
-        stall_waits_for_joints=True, joint_standstill_velocity=0.02
+        stall_watched_joints=StallWatchedJoints.ELBOW_AND_WRIST,
+        joint_standstill_velocity=0.02,
     )
     trial = CableDemoTrial(
         number=0,

@@ -80,6 +80,35 @@ from typing_extensions import Self
 # %% parameters
 
 
+class StallWatchedJoints(StrEnum):
+    """
+    The joints of a UR arm that have to stand still for its motion to count as not
+    approaching its target.
+    """
+
+    ARM = "arm"
+    """
+    Every joint of the arm.
+    """
+
+    ELBOW_AND_WRIST = "elbow-and-wrist"
+    """
+    The elbow and the three wrist joints, leaving out the shoulder pan and lift.
+    """
+
+    def watched_connections(self, *, arm: Arm) -> list[ActiveConnection1DOF]:
+        """
+        :param arm: A UR arm, whose active connections run from the shoulder pan to the
+            third wrist joint.
+        :return: The arm's connections this choice watches.
+        """
+        match self:
+            case StallWatchedJoints.ARM:
+                return arm.active_connections
+            case StallWatchedJoints.ELBOW_AND_WRIST:
+                return arm.active_connections[2:]
+
+
 @dataclass(frozen=True)
 class ReplanningParameters:
     """
@@ -147,16 +176,17 @@ class ReplanningParameters:
     it gives way to a planned path, when stagnation triggers replanning.
     """
 
-    stall_waits_for_joints: bool = False
+    stall_watched_joints: StallWatchedJoints | None = None
     """
-    Whether a motion only counts as not approaching its target while every joint of its
-    arm stands still, when stagnation triggers replanning.
+    The joints of the arm that have to stand still for a motion to count as not
+    approaching its target, when stagnation triggers replanning; ``None`` to judge by
+    the motion's tasks alone.
     """
 
     joint_standstill_velocity: float = 0.01
     """
     Speed in rad/s at or below which a joint counts as standing still, with
-    :attr:`stall_waits_for_joints`.
+    :attr:`stall_watched_joints`.
     """
 
     retract_clearance: float = 0.0
@@ -1032,9 +1062,9 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
     ) -> StoppedWhenTrue:
         """
         :param arm: The arm the node moves.
-        :return: The node, stopped once it stops approaching its goal, and, with
-            :attr:`ReplanningParameters.stall_waits_for_joints`, the arm's joints stand
-            still.
+        :return: The node, stopped once it stops approaching its goal while, with
+            :attr:`ReplanningParameters.stall_watched_joints`, those joints of the arm
+            stand still.
         """
         return StoppedWhenTrue(
             monitor=Stalled(
@@ -1042,9 +1072,14 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
                 monitored_node=monitored_node,
                 timeout=timedelta(seconds=self.parameters.stagnation_timeout),
                 moving_degrees_of_freedom=(
-                    [connection.dof for connection in arm.active_connections]
-                    if self.parameters.stall_waits_for_joints
-                    else []
+                    []
+                    if self.parameters.stall_watched_joints is None
+                    else [
+                        connection.dof
+                        for connection in self.parameters.stall_watched_joints.watched_connections(
+                            arm=arm
+                        )
+                    ]
                 ),
                 standstill_velocity=self.parameters.joint_standstill_velocity,
             ),

@@ -11,6 +11,7 @@ from experiments.daisy_cable_replanning.joint_state_metrics import (
     SeriesJointStateMetrics,
 )
 from experiments.daisy_cable_replanning.replanning import (
+    StallWatchedJoints,
     ReplanningParameters,
     RetractTarget,
 )
@@ -145,7 +146,7 @@ def _replanning_parameters(arguments: Namespace) -> ReplanningParameters:
     :return: The replanning parameters the arguments set, the defaults otherwise.
     """
     return ReplanningParameters(
-        stall_waits_for_joints=arguments.stall_waits_for_joints,
+        stall_watched_joints=arguments.stall_watched_joints,
         joint_standstill_velocity=arguments.joint_standstill_velocity,
     )
 
@@ -213,7 +214,7 @@ def _parser() -> ArgumentParser:
         replans_on_stagnation=False,
         retract_target=None,
         flips_elbow=False,
-        stall_waits_for_joints=False,
+        stall_watched_joints=None,
         joint_standstill_velocity=ReplanningParameters.joint_standstill_velocity,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
@@ -332,10 +333,15 @@ def _parser() -> ArgumentParser:
         )
         command.add_argument(
             TrialOption.STALL_WAITS_FOR_JOINTS,
-            dest="stall_waits_for_joints",
-            action="store_true",
-            help="count a motion as stuck only while every joint of its arm stands "
-            f"still; use with {TrialOption.ON_STAGNATION}",
+            dest="stall_watched_joints",
+            type=StallWatchedJoints,
+            choices=list(StallWatchedJoints),
+            nargs="?",
+            const=StallWatchedJoints.ARM,
+            default=None,
+            help="count a motion as stuck only while these joints of its arm stand "
+            f"still (default when given: {StallWatchedJoints.ARM}); use with "
+            f"{TrialOption.ON_STAGNATION}",
         )
         command.add_argument(
             TrialOption.JOINT_STANDSTILL_VELOCITY,

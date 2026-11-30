@@ -398,9 +398,10 @@ class CableDemoTrial:
             ]
             if not self.elbow_flip.retraces:
                 arguments.append(TrialOption.NO_RETRACE)
-        if self.replanning_parameters.stall_waits_for_joints:
+        if self.replanning_parameters.stall_watched_joints is not None:
             arguments += [
                 TrialOption.STALL_WAITS_FOR_JOINTS,
+                self.replanning_parameters.stall_watched_joints,
                 TrialOption.JOINT_STANDSTILL_VELOCITY,
                 repr(self.replanning_parameters.joint_standstill_velocity),
             ]
