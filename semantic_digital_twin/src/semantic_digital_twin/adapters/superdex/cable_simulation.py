@@ -17,7 +17,7 @@ from itertools import pairwise
 import numpy
 import superdex.physics as superdex_physics
 from krrood.patterns.classproperty import classproperty
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation, Slerp
 from typing_extensions import Any, Self
@@ -309,7 +309,9 @@ class SimulatedCable:
         """
         reference_frame = self.cable.nodes[0].reference_frame
         self.cable.nodes = [
-            Point3.from_iterable(position, reference_frame=reference_frame)
+            Point3Dimensional.from_iterable(
+                data=position, reference_frame=reference_frame
+            )
             for position in self.node_positions
         ]
 

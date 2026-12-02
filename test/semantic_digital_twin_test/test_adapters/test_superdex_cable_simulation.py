@@ -12,7 +12,10 @@ import pytest
 
 pytest.importorskip("superdex.physics")
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+)
 from semantic_digital_twin.adapters.superdex.cable_simulation import (
     BodyMotion,
     KinematicBodyPoses,
@@ -70,10 +73,12 @@ class CableScene:
         """
         finger_half_thickness = 0.004
         for connection, side in zip(self.finger_connections, (1.0, -1.0)):
-            connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-                y=side * (half_gap + finger_half_thickness),
-                z=height,
-                reference_frame=connection.parent,
+            connection.origin = (
+                HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                    y=side * (half_gap + finger_half_thickness),
+                    z=height,
+                    reference_frame=connection.parent,
+                )
             )
 
     def create_simulation(self) -> SuperdexCableSimulation:
@@ -110,7 +115,7 @@ def build_cable_scene(
             FixedConnection(
                 parent=root,
                 child=table,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     z=-table_thickness / 2
                 ),
             )
@@ -128,7 +133,9 @@ def build_cable_scene(
             finger_connections.append(connection)
         cable = DeformableCable.along_polyline(
             name=PrefixedName("cable"),
-            polyline=[Point3(*end, reference_frame=root) for end in cable_ends],
+            polyline=[
+                Point3Dimensional(*end, reference_frame=root) for end in cable_ends
+            ],
             number_of_segments=25,
             radius=0.0025,
         )

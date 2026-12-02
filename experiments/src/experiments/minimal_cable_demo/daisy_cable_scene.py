@@ -41,7 +41,7 @@ from cramph.node import StatechartNode
 from cramph.statechart import Statechart
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
 from krrood.patterns.called_positionally import called_positionally
-from krrood_spatial_math.spatial_types import Point3, Pose
+from krrood_spatial_math.spatial_types import Point3Dimensional, Pose3Dimensional
 from numpy.typing import NDArray
 from physics_simulators.mujoco_simulator import (
     HeadlessGraphicsBackend,
@@ -681,8 +681,8 @@ class DAiSyCableDemonstration:
         cable = DeformableCable.along_polyline(
             name=PrefixedName("cable"),
             polyline=[
-                Point3(*start, reference_frame=world.root),
-                Point3(*end, reference_frame=world.root),
+                Point3Dimensional(*start, reference_frame=world.root),
+                Point3Dimensional(*end, reference_frame=world.root),
             ],
             number_of_segments=self.number_of_cable_segments,
             radius=self.cable_radius,
@@ -775,7 +775,7 @@ class DAiSyCableDemonstration:
         grip_point: NDArray[numpy.float64],
         pointing: NDArray[numpy.float64],
         closing: NDArray[numpy.float64],
-    ) -> Pose:
+    ) -> Pose3Dimensional:
         """
         :param world: The world.
         :param grip_point: Where the gripper is to grip, in the frame of the world root.
@@ -786,7 +786,7 @@ class DAiSyCableDemonstration:
         rotation = numpy.stack([closing, numpy.cross(pointing, closing), pointing], 1)
         position = grip_point - self.grip_depth * pointing
         x, y, z, w = Rotation.from_matrix(rotation).as_quat()
-        return Pose.from_xyz_quaternion(
+        return Pose3Dimensional.from_xyz_quaternion(
             *position, x, y, z, w, reference_frame=world.root
         )
 
@@ -827,7 +827,7 @@ class DAiSyCableDemonstration:
         """
         table = world.get_body_by_name(DAiSyCableBody.TABLE)
         return (
-            table.collision.as_bounding_box_collection_in_frame(world.root)
+            table.collision.bounding_box_collection_in_frame(reference_frame=world.root)
             .bounding_box()
             .max_z
         )

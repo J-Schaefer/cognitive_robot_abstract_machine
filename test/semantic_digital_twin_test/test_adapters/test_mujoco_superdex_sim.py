@@ -11,7 +11,10 @@ import pytest
 
 pytest.importorskip("superdex.physics")
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+)
 from semantic_digital_twin.adapters.superdex.mujoco_cable_simulation import (
     MujocoBodyPoses,
     MujocoSuperdexSim,
@@ -45,7 +48,7 @@ def table_and_cable_simulation():
             FixedConnection(
                 parent=root,
                 child=table,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=0.1, z=0.2, yaw=0.3
                 ),
             )
@@ -54,8 +57,8 @@ def table_and_cable_simulation():
             DeformableCable.along_polyline(
                 name=PrefixedName("cable"),
                 polyline=[
-                    Point3(-0.1, 0, 0.45, reference_frame=root),
-                    Point3(0.2, 0, 0.45, reference_frame=root),
+                    Point3Dimensional(-0.1, 0, 0.45, reference_frame=root),
+                    Point3Dimensional(0.2, 0, 0.45, reference_frame=root),
                 ],
                 number_of_segments=15,
                 radius=0.0025,
@@ -97,7 +100,7 @@ def test_stepping_the_simulation_drops_the_cable_onto_the_table(
         simulation.step_simulation(timedelta(milliseconds=20))
 
     table_top = (
-        table.collision.as_bounding_box_collection_in_frame(world.root)
+        table.collision.bounding_box_collection_in_frame(reference_frame=world.root)
         .bounding_box()
         .max_z
     )

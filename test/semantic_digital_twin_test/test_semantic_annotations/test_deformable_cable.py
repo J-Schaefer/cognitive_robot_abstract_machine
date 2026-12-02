@@ -8,7 +8,7 @@ import math
 
 import numpy
 import pytest
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.deformable_cable import (
     DeformableCable,
@@ -32,7 +32,11 @@ def l_shaped_cable() -> DeformableCable:
     """
     return DeformableCable.along_polyline(
         name=PrefixedName("cable"),
-        polyline=[Point3(0, 0, 0.3), Point3(0, 0, 0), Point3(0.2, 0, 0)],
+        polyline=[
+            Point3Dimensional(0, 0, 0.3),
+            Point3Dimensional(0, 0, 0),
+            Point3Dimensional(0.2, 0, 0),
+        ],
         number_of_segments=10,
         radius=0.0025,
     )
@@ -116,7 +120,7 @@ def test_a_cable_needs_at_least_one_segment():
     with pytest.raises(TooFewCableSegmentsError):
         DeformableCable.along_polyline(
             name=PrefixedName("cable"),
-            polyline=[Point3(0, 0, 0), Point3(1, 0, 0)],
+            polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
             number_of_segments=0,
             radius=0.0025,
         )
@@ -168,7 +172,7 @@ def test_two_cables_of_different_names_are_both_part_of_a_world():
             world.add_semantic_annotation(
                 DeformableCable.along_polyline(
                     name=PrefixedName(name),
-                    polyline=[Point3(0, 0, 0), Point3(1, 0, 0)],
+                    polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
                     number_of_segments=2,
                     radius=0.0025,
                 )

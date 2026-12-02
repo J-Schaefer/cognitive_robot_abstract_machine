@@ -15,7 +15,6 @@ from importlib.resources import files
 from pathlib import Path
 
 from krrood.patterns.classproperty import classproperty
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
 from typing_extensions import Self
 
 from semantic_digital_twin.collision_checking.collision_rules import (
@@ -54,6 +53,10 @@ from semantic_digital_twin.robots.robot_parts import (
 from semantic_digital_twin.world_description.connection_properties import (
     JointDrive,
     ServoGains,
+)
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
@@ -204,12 +207,12 @@ class DAiSyGripper(GriplinkGripper, ServoedRobotPart, ABC):
     """
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @property
     def drive_of_each_joint(self) -> dict[str, JointDrive]:
@@ -536,7 +539,7 @@ class DAiSyCamera(RobotCamera[FieldOfViewCameraModel]):
         return cls(
             root=cls.create_optical_body(
                 robot_root._world.get_body_in_branch_by_name(robot_root, "camera_link"),
-                HomogeneousTransformationMatrix(),
+                HomogeneousTransformationMatrix3Dimensional(),
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(horizontal_angle=1.047, vertical_angle=0.785)

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 import numpy
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 from numpy.typing import NDArray
 from typing_extensions import Self
 
@@ -152,7 +152,7 @@ class DeformableCable(SemanticAnnotation):
     What the cable is made of.
     """
 
-    nodes: list[Point3] = field(default_factory=list)
+    nodes: list[Point3Dimensional] = field(default_factory=list)
     """
     The centreline from one end of the cable to the other, in the frame of the world
     root.
@@ -168,7 +168,7 @@ class DeformableCable(SemanticAnnotation):
         cls,
         *,
         name: PrefixedName,
-        polyline: list[Point3],
+        polyline: list[Point3Dimensional],
         number_of_segments: int,
         radius: float,
         material: RodMaterial | None = None,
@@ -199,7 +199,9 @@ class DeformableCable(SemanticAnnotation):
             material=material if material is not None else RodMaterial(),
             color=color if color is not None else Color.WHITE(),
             nodes=[
-                Point3.from_iterable(corner, reference_frame=reference_frame)
+                Point3Dimensional.from_iterable(
+                    data=corner, reference_frame=reference_frame
+                )
                 for corner in corners.resampled(
                     number_of_segments=number_of_segments
                 ).corners
@@ -271,7 +273,7 @@ class DeformableCable(SemanticAnnotation):
         """
         return self.material.density * 2.0 * self.second_moment_of_area
 
-    def point_at_arc_length(self, *, arc_length: float) -> Point3:
+    def point_at_arc_length(self, *, arc_length: float) -> Point3Dimensional:
         """
         The point on the centreline a given distance from its first node.
 
@@ -285,7 +287,7 @@ class DeformableCable(SemanticAnnotation):
             raise ArcLengthOutsideCableError(
                 arc_length=arc_length, cable_length=centreline.length
             )
-        return Point3.from_iterable(
-            centreline.point_at(arc_length=arc_length),
+        return Point3Dimensional.from_iterable(
+            data=centreline.point_at(arc_length=arc_length),
             reference_frame=self.nodes[0].reference_frame,
         )
