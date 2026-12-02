@@ -1,6 +1,7 @@
 """
 A window reviewing the trials of a recorded run: a table of the trials, the timeline of
-the motion plans of the trial chosen, and its world replayed at any moment.
+the motion plans of the trial chosen and the positions of its joints, and its world
+replayed at any moment.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from experiments.trial_review.database import (
     RunDatabase,
     TrialOverview,
 )
+from experiments.trial_review.joint_positions import JointPositionPlot
 from experiments.trial_review.recording import RecordedTrial
 from experiments.trial_review.replay import TrialReplay
 from experiments.trial_review.timeline import PlanTimeline
@@ -41,6 +43,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QTableView,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -163,7 +166,8 @@ class TrialTable(QAbstractTableModel):
 class TrialReviewWindow(QMainWindow):
     """
     Lists the trials of a run's database; the trial chosen shows the timeline of its
-    plans and its world, which a slider, playing and clicking the timeline move through.
+    plans, the positions of its joints and its world, which a slider, playing and
+    clicking either chart move through.
     """
 
     play_speeds: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
@@ -225,6 +229,17 @@ class TrialReviewWindow(QMainWindow):
         The timeline of the trial's plans.
         """
         self.timeline.time_chosen.connect(self.show_time)
+        self.joint_positions = JointPositionPlot()
+        """
+        The positions of the trial's degrees of freedom.
+        """
+        self.joint_positions.time_chosen.connect(self.show_time)
+        self.charts = QTabWidget()
+        """
+        Switches between the timeline and the joint positions.
+        """
+        self.charts.addTab(self.timeline, "Plans")
+        self.charts.addTab(self.joint_positions, "Joint positions")
         self.slider = QSlider(Qt.Horizontal)
         """
         Chooses the sample of the trial shown.
@@ -285,7 +300,7 @@ class TrialReviewWindow(QMainWindow):
 
     def show_trial(self, *, number: int) -> None:
         """
-        Show the trial's timeline and its world at its start.
+        Show the trial's charts and its world at its start.
         """
         self.statusBar().showMessage(f"Loading trial {number} …")
         QApplication.processEvents()
@@ -296,6 +311,7 @@ class TrialReviewWindow(QMainWindow):
         self.trial = trial
         self.replay.show_trial(trial=trial)
         self.timeline.show_trial(trial=trial)
+        self.joint_positions.show_trial(trial=trial)
         self.slider.blockSignals(True)
         self.slider.setRange(0, len(trial.samples) - 1)
         self.slider.setValue(0)
@@ -354,7 +370,7 @@ class TrialReviewWindow(QMainWindow):
     @called_positionally
     def _show_sample(self, sample_index: int) -> None:
         """
-        Show the sample in the world and mark its time in the timeline.
+        Show the sample in the world and mark its time in the charts.
         """
         if self.trial is None:
             return
@@ -362,6 +378,7 @@ class TrialReviewWindow(QMainWindow):
         time = self.trial.samples[sample_index].time
         self.time_label.setText(f"{time:7.2f} s / {self.trial.duration:.2f} s")
         self.timeline.mark_time(time=time)
+        self.joint_positions.mark_time(time=time)
         self.world_view.request_render()
 
     @called_positionally
@@ -428,7 +445,7 @@ class TrialReviewWindow(QMainWindow):
     def _layout(self) -> QWidget:
         """
         :return: The table and the run's details on the left; the world with its
-            controls above the timeline on the right.
+            controls above the charts on the right.
         """
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -451,7 +468,7 @@ class TrialReviewWindow(QMainWindow):
 
         right = QSplitter(Qt.Vertical)
         right.addWidget(world)
-        right.addWidget(self.timeline)
+        right.addWidget(self.charts)
         right.setSizes([550, 400])
 
         splitter = QSplitter()

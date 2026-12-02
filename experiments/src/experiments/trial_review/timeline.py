@@ -10,13 +10,10 @@ from dataclasses import dataclass
 from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.plotters.gantt_chart_plotter import StateSpan
 from experiments.trial_review.recording import RecordedPlan, RecordedTrial
-from krrood.patterns.called_positionally import called_positionally
+from experiments.trial_review.time_chart import TimeChart
 from matplotlib.axes import Axes
-from matplotlib.backend_bases import DrawEvent, MouseEvent
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from matplotlib.figure import Figure
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+from PySide6.QtWidgets import QScrollArea, QVBoxLayout
 
 # %% rows
 
@@ -127,15 +124,9 @@ class TimelineRow:
 # %% the chart
 
 
-class PlanTimeline(QWidget):
+class PlanTimeline(TimeChart):
     """
-    The Gantt chart of the plans of a trial, with a line marking the moment shown;
-    clicking the chart chooses a moment.
-    """
-
-    time_chosen = Signal(float)
-    """
-    Emitted with the time, in seconds since the trial started, the user clicked at.
+    The Gantt chart of the plans of a trial.
     """
 
     row_height_in_pixels: int = 14
@@ -145,25 +136,6 @@ class PlanTimeline(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.figure = Figure(dpi=100)
-        """
-        The figure the chart is drawn in.
-        """
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        """
-        The canvas showing the figure.
-        """
-        self.canvas.mpl_connect("button_press_event", self._choose_time)
-        self.canvas.mpl_connect("draw_event", self._keep_background)
-        self._cursor = None
-        """
-        The line marking the moment shown, ``None`` until a trial is drawn.
-        """
-        self._background = None
-        """
-        The chart drawn without :attr:`_cursor`, which moving the cursor draws over;
-        ``None`` until the chart is drawn.
-        """
         self._first_rows: list[tuple[RecordedPlan, int]] = []
         """
         Every plan of the trial drawn, with the index of its first row.
@@ -193,12 +165,10 @@ class PlanTimeline(QWidget):
             self._first_rows.append((plan, len(rows)))
             rows.extend(TimelineRow.rows_of(plan=plan))
         self._plan_shown = None
-        self._background = None
-        self.figure.clear()
+        axis = self._new_axis()
         height = max(2.0, len(rows) * self.row_height_in_pixels / self.figure.dpi + 0.8)
         self.canvas.setMinimumHeight(int(height * self.figure.dpi))
         self.figure.set_figheight(height)
-        axis = self.figure.add_subplot()
         for row_index, row in enumerate(rows):
             self._draw_spans(
                 axis=axis,
@@ -228,34 +198,16 @@ class PlanTimeline(QWidget):
         axis.set_xlim(0.0, max(trial.duration, 1e-3))
         axis.set_xlabel("time [s]")
         axis.grid(axis="x", linewidth=0.3)
-        self._cursor = axis.axvline(0.0, color="red", linewidth=1.2, animated=True)
         self.figure.tight_layout()
         self.canvas.draw_idle()
 
     def mark_time(self, *, time: float) -> None:
         """
-        Move the line marking the moment shown to the time.
+        Like :meth:`TimeChart.mark_time`, and scroll to the plan running at the time.
         """
-        if self._cursor is None:
-            return
-        self._cursor.set_xdata([time, time])
-        self._scroll_to_plan_at(time=time)
-        if self._background is None:
-            self.canvas.draw_idle()
-            return
-        self.canvas.restore_region(self._background)
-        self.figure.draw_artist(self._cursor)
-        self.canvas.blit(self.figure.bbox)
-
-    @called_positionally
-    def _keep_background(self, event: DrawEvent) -> None:
-        """
-        Keep the chart just drawn, and draw the cursor over it.
-        """
-        if self._cursor is None:
-            return
-        self._background = self.canvas.copy_from_bbox(self.figure.bbox)
-        self.figure.draw_artist(self._cursor)
+        super().mark_time(time=time)
+        if self._cursor is not None:
+            self._scroll_to_plan_at(time=time)
 
     def _scroll_to_plan_at(self, *, time: float) -> None:
         """
@@ -304,12 +256,3 @@ class PlanTimeline(QWidget):
             (row_index - 0.4, 0.5) if top else (row_index + 0.1, 0.3),
             facecolors=[span.state.color.to_rgba() for span in spans],
         )
-
-    @called_positionally
-    def _choose_time(self, event: MouseEvent) -> None:
-        """
-        Announce the time clicked at, unless the toolbar is zooming or panning.
-        """
-        if event.xdata is None or self.canvas.toolbar.mode:
-            return
-        self.time_chosen.emit(float(event.xdata))

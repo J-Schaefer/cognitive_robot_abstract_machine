@@ -117,6 +117,22 @@ def test_playing_moves_through_the_trial_and_stops_at_its_end(
     assert not window.play_button.isChecked()
 
 
+def test_the_joint_positions_mark_the_sample_shown(window: TrialReviewWindow):
+    window.slider.setValue(5)
+
+    assert window.joint_positions._cursor.get_xdata()[0] == pytest.approx(
+        window.trial.samples[5].time
+    )
+
+
+def test_clicking_the_joint_positions_shows_the_sample_at_that_time(
+    window: TrialReviewWindow,
+):
+    window.joint_positions.time_chosen.emit(window.trial.samples[5].time + 1e-3)
+
+    assert window.slider.value() == 5
+
+
 # %% responsiveness
 
 
