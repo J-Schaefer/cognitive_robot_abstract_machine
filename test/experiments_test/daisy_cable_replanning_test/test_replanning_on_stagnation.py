@@ -312,6 +312,37 @@ def test_stall_waits_for_the_chosen_arm_joints(
     assert stalled.standstill_velocity == parameters.joint_standstill_velocity
 
 
+@pytest.mark.parametrize(
+    "stall_watched_joints, executor_watched_joints",
+    [
+        (None, StallWatchedJoints.ELBOW_AND_WRIST),
+        (StallWatchedJoints.ARM, StallWatchedJoints.ARM),
+        (StallWatchedJoints.ELBOW_AND_WRIST, StallWatchedJoints.ELBOW_AND_WRIST),
+    ],
+)
+def test_the_executor_of_a_trial_waits_for_the_joints_of_both_arms(
+    parked_daisy_world: World,
+    tmp_path: Path,
+    stall_watched_joints: StallWatchedJoints | None,
+    executor_watched_joints: StallWatchedJoints,
+):
+    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        replanning_parameters=ReplanningParameters(
+            stall_watched_joints=stall_watched_joints
+        ),
+    )
+
+    assert trial.stall_watched_degrees_of_freedom(robot=robot) == [
+        connection.dof
+        for arm in robot.all_arms
+        for connection in executor_watched_joints.watched_connections(arm=arm)
+    ]
+
+
 def test_trial_command_line_carries_the_stall_parameters(tmp_path: Path):
     parameters = ReplanningParameters(
         stall_watched_joints=StallWatchedJoints.ELBOW_AND_WRIST,

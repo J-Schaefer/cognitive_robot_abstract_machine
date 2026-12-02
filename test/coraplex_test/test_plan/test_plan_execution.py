@@ -202,6 +202,31 @@ def test_compiling_watches_the_plan_for_progress(pr2_apartment_context) -> None:
     assert len(plan.statechart.get_nodes_by_type(node_type=CancelStatechart)) == 1
 
 
+def test_the_progress_monitor_waits_for_the_degrees_of_freedom_of_the_executor(
+    pr2_apartment_context,
+) -> None:
+    """
+    While a degree of freedom the executor names still moves, the plan is not given up
+    on, so a recovery inside the plan watching the same joints can act first.
+    """
+    world, robot_view, extensions = pr2_apartment_context
+    plan = MoveTorsoAction(torso_state=TorsoState.HIGH)
+    moving_degrees_of_freedom = [
+        connection.dof for connection in robot_view.right_arm.active_connections
+    ]
+    executor = simulated_executor(
+        extensions,
+        moving_degrees_of_freedom=moving_degrees_of_freedom,
+        standstill_velocity=0.02,
+    )
+
+    executor.compile(statechart=statechart_of(executor, plan))
+
+    [progress_monitor] = plan.statechart.get_nodes_by_type(node_type=StillProgressing)
+    assert progress_monitor.moving_degrees_of_freedom == moving_degrees_of_freedom
+    assert progress_monitor.standstill_velocity == executor.standstill_velocity
+
+
 @pytest.fixture
 def executor_reaching_out_of_range(
     pr2_apartment_context,

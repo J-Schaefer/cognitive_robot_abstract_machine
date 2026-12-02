@@ -32,6 +32,7 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplanningTransformation,
     RetractTarget,
     StagnationReplanning,
+    StallWatchedJoints,
 )
 from experiments.trial_review.database import (
     DatabaseFileName,
@@ -54,6 +55,7 @@ from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 from typing_extensions import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -487,6 +489,9 @@ class CableDemoTrial:
         transformations = self._plan_transformations(motion_tracker)
         plans = demo.CableDemoPlans(robot=robot, workcell=workcell)
         recorder = self._start_video(world)
+        stall_watched_degrees_of_freedom = self.stall_watched_degrees_of_freedom(
+            robot=robot
+        )
         trial_recorder = TrialRecorder(
             ticks_per_sample=(
                 self.recording.ticks_per_sample if self.recording is not None else 1
@@ -521,6 +526,8 @@ class CableDemoTrial:
                     # Homing starts from wherever the arms are, as in the demo.
                     collision_avoidance=self.collision_avoidance
                     and stage is not demo.CableDemoStage.HOME,
+                    moving_degrees_of_freedom=stall_watched_degrees_of_freedom,
+                    standstill_velocity=self.replanning_parameters.joint_standstill_velocity,
                     extensions=[motion_tracker]
                     + ([trial_recorder] if self.recording is not None else []),
                 )
@@ -528,6 +535,25 @@ class CableDemoTrial:
                 statechart.add_node(node=plans.for_stage(stage))
                 executor.compile(statechart=statechart)
                 executor.execute()
+
+    def stall_watched_degrees_of_freedom(
+        self, *, robot: DAiSy
+    ) -> list[DegreeOfFreedom]:
+        """
+        :param robot: The robot performing the trial.
+        :return: The joints of both arms whose motion keeps the executor from giving up
+            on a motion: those of :attr:`ReplanningParameters.stall_watched_joints`, or
+            the elbow and wrist joints if it names none.
+        """
+        watched_joints = (
+            self.replanning_parameters.stall_watched_joints
+            or StallWatchedJoints.ELBOW_AND_WRIST
+        )
+        return [
+            connection.dof
+            for arm in robot.all_arms
+            for connection in watched_joints.watched_connections(arm=arm)
+        ]
 
     @staticmethod
     def world_with_parked_daisy() -> World:

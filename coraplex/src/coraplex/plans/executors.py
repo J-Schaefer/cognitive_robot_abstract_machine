@@ -69,6 +69,7 @@ from giskardpy.qp.exceptions import InfeasibleException
 from giskardpy.qp.qp_controller_config import QPControllerConfig
 from krrood.symbolic_math.symbolic_math import logic_or
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
+from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 
 if TYPE_CHECKING:
     from semantic_digital_twin.adapters.multi_sim import MujocoSim
@@ -148,6 +149,21 @@ class PlanExecutor(Executor, ABC):
     collision_avoidance: bool = field(default=False, kw_only=True)
     """
     Whether the robot avoids colliding with its surroundings and with itself.
+    """
+
+    moving_degrees_of_freedom: list[DegreeOfFreedom] = field(
+        default_factory=list, kw_only=True
+    )
+    """
+    Degrees of freedom whose motion counts as progress to the stall detection: while one
+    of them moves faster than :attr:`standstill_velocity`, no plan node is given up on.
+    Empty to judge progress by the converging tasks alone.
+    """
+
+    standstill_velocity: float = field(default=0.01, kw_only=True)
+    """
+    Speed, in the units of a degree of freedom per second, at or below which one of
+    :attr:`moving_degrees_of_freedom` counts as standing still.
     """
 
     debug: bool = field(default=False, kw_only=True)
@@ -282,7 +298,11 @@ class PlanExecutor(Executor, ABC):
                 for node in [plan_node, *plan_node.descendants]
             ):
                 continue
-            still_progressing = StillProgressing(monitored_node=plan_node)
+            still_progressing = StillProgressing(
+                monitored_node=plan_node,
+                moving_degrees_of_freedom=self.moving_degrees_of_freedom,
+                standstill_velocity=self.standstill_velocity,
+            )
             statechart.add_node(node=still_progressing)
             statechart.add_node(node=still_progressing.cancel_motion())
 
