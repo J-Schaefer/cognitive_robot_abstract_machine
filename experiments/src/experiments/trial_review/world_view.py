@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import os
 import sys
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 import mujoco
 import numpy as np
+from krrood.patterns.called_positionally import called_positionally
 from physics_simulators.mujoco_simulator import MujocoEnvironmentVariable
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QResizeEvent, QWheelEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy
 from semantic_digital_twin.adapters.multi_sim import MujocoSim, MujocoSynchronizer
@@ -141,6 +143,9 @@ class OrbitViewpoint:
 class WorldRendering:
     """
     A headless MuJoCo mirror of a world, rendering the world in its current state.
+
+    Images are rendered in a thread of their own, which owns the OpenGL context, so the
+    caller's thread is free while MuJoCo renders.
     """
 
     world: World
@@ -162,6 +167,34 @@ class WorldRendering:
     _simulation: MujocoSim = field(kw_only=True, repr=False)
     """
     The MuJoCo mirror of the world the images are rendered from.
+    """
+
+    _render_thread: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="world-rendering"
+        ),
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    """
+    The one thread every image is rendered in, since an OpenGL context is bound to the
+    thread it is made current in.
+    """
+
+    _renderer: mujoco.Renderer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    """
+    The renderer of the size rendered last, used only in :attr:`_render_thread`.
+    """
+
+    _render_data: mujoco.MjData | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    """
+    The state rendered, copied from the mirror so rendering does not race with the world
+    changing it; used only in :attr:`_render_thread`.
     """
 
     @staticmethod
@@ -198,16 +231,80 @@ class WorldRendering:
         :param height: Height of the image, at most :attr:`largest_image_height`.
         :return: An RGB image of the world in its current state.
         """
+        return self.render_in_background(
+            viewpoint=viewpoint, width=width, height=height
+        ).result()
+
+    def render_in_background(
+        self, *, viewpoint: OrbitViewpoint, width: int, height: int
+    ) -> Future[np.ndarray]:
+        """
+        Like :meth:`render`, but returns at once; the image is of the world's state at
+        the time of the call.
+        """
         simulator = self._simulation.simulator
-        simulator.step()
-        return simulator.capture_rgb(
-            height=height, width=width, free_camera=viewpoint.camera()
-        ).result
+        with simulator._model_lock:
+            positions = simulator._mj_data.qpos.copy()
+            motion_capture_positions = simulator._mj_data.mocap_pos.copy()
+            motion_capture_orientations = simulator._mj_data.mocap_quat.copy()
+        return self._render_thread.submit(
+            self._draw,
+            positions=positions,
+            motion_capture_positions=motion_capture_positions,
+            motion_capture_orientations=motion_capture_orientations,
+            camera=viewpoint.camera(),
+            width=width,
+            height=height,
+        )
+
+    def _draw(
+        self,
+        *,
+        positions: np.ndarray,
+        motion_capture_positions: np.ndarray,
+        motion_capture_orientations: np.ndarray,
+        camera: mujoco.MjvCamera,
+        width: int,
+        height: int,
+    ) -> np.ndarray:
+        """
+        Render the state given by the joint and motion capture poses; runs in
+        :attr:`_render_thread`.
+
+        :return: An RGB image.
+        """
+        model = self._simulation.simulator._mj_model
+        if self._render_data is None or self._render_data.model is not model:
+            self._render_data = mujoco.MjData(model)
+        if (
+            self._renderer is None
+            or self._renderer.model is not model
+            or (self._renderer.width, self._renderer.height) != (width, height)
+        ):
+            if self._renderer is not None:
+                self._renderer.close()
+            self._renderer = mujoco.Renderer(model, height=height, width=width)
+        self._render_data.qpos[:] = positions
+        self._render_data.mocap_pos[:] = motion_capture_positions
+        self._render_data.mocap_quat[:] = motion_capture_orientations
+        mujoco.mj_kinematics(model, self._render_data)
+        self._renderer.update_scene(self._render_data, camera)
+        return self._renderer.render()
+
+    def _close_renderer(self) -> None:
+        """
+        Free the OpenGL context; runs in :attr:`_render_thread`.
+        """
+        if self._renderer is not None:
+            self._renderer.close()
+            self._renderer = None
 
     def stop(self) -> None:
         """
-        Stop the MuJoCo mirror.
+        Stop rendering and the MuJoCo mirror.
         """
+        self._render_thread.submit(self._close_renderer)
+        self._render_thread.shutdown(wait=True)
         self._simulation.simulator.stop()
 
 
@@ -218,6 +315,11 @@ class WorldView(QLabel):
     """
     An image of a rendered world: dragging with the left button orbits the camera, with
     the middle button pans it, with the right button zooms, as does the mouse wheel.
+    """
+
+    image_rendered = Signal(object)
+    """
+    Emitted, from the thread rendering, with the future of an image once it is done.
     """
 
     orbit_degrees_per_pixel: float = 0.4
@@ -260,11 +362,20 @@ class WorldView(QLabel):
         """
         self._render_timer = QTimer(self)
         """
-        Gathers render requests that come in quick succession into one rendering.
+        Gathers the render requests that come in while it runs into one rendering.
         """
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(30)
         self._render_timer.timeout.connect(self._render)
+        self._image_pending: Future[np.ndarray] | None = None
+        """
+        The image being rendered, ``None`` while none is.
+        """
+        self._render_again = False
+        """
+        Whether the world was asked to be rendered again while an image was pending.
+        """
+        self.image_rendered.connect(self._show_image)
 
     def reset_viewpoint(self) -> None:
         """
@@ -275,16 +386,19 @@ class WorldView(QLabel):
 
     def request_render(self) -> None:
         """
-        Render the world again soon.
+        Render the world again soon, in the state it has then.
         """
-        if self.rendering is not None:
+        if self.rendering is not None and not self._render_timer.isActive():
             self._render_timer.start()
 
     def _render(self) -> None:
         """
-        Render the world at the aspect ratio of the view, at most as large as MuJoCo
-        renders, and scale the image to the view.
+        Start rendering the world at the aspect ratio of the view, at most as large as
+        MuJoCo renders, unless an image is pending, after which it is rendered again.
         """
+        if self._image_pending is not None:
+            self._render_again = True
+            return
         scale = min(
             1.0,
             self.rendering.largest_image_width / max(1, self.width()),
@@ -293,9 +407,24 @@ class WorldView(QLabel):
         # MuJoCo renders widths that are multiples of four without padding.
         width = max(4, int(self.width() * scale) // 4 * 4)
         height = max(4, int(self.height() * scale))
-        image = np.ascontiguousarray(
-            self.rendering.render(self.viewpoint, width, height)
+        self._image_pending = self.rendering.render_in_background(
+            viewpoint=self.viewpoint, width=width, height=height
         )
+        self._image_pending.add_done_callback(self.image_rendered.emit)
+
+    @called_positionally
+    def _show_image(self, rendered: Future[np.ndarray]) -> None:
+        """
+        Show the image scaled to the view, and render again if asked to meanwhile.
+        """
+        if rendered is not self._image_pending:
+            return
+        self._image_pending = None
+        if self._render_again:
+            self._render_again = False
+            self.request_render()
+        image = np.ascontiguousarray(rendered.result())
+        height, width = image.shape[:2]
         pixmap = QPixmap.fromImage(
             QImage(image.data, width, height, 3 * width, QImage.Format_RGB888).copy()
         )

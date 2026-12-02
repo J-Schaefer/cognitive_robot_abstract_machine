@@ -6,6 +6,7 @@ the motion plans of the trial chosen, and its world replayed at any moment.
 from __future__ import annotations
 
 import re
+import signal
 import sys
 from enum import IntEnum
 from pathlib import Path
@@ -27,6 +28,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -274,6 +276,8 @@ class TrialReviewWindow(QMainWindow):
         :param database: The database of the run to review.
         :return: The exit code of the application.
         """
+        # Qt's event loop never hands control back to Python's handler of Ctrl+C.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         application = QApplication.instance() or QApplication(sys.argv)
         window = cls(database)
         window.show()
@@ -309,6 +313,17 @@ class TrialReviewWindow(QMainWindow):
         )
         self._show_sample(0)
         self.statusBar().showMessage(f"Trial {number}", 5000)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """
+        Stop rendering and end the application, even if other windows, such as dialogs
+        of the timeline's toolbar, are still open.
+        """
+        if self.world_view.rendering is not None:
+            self.world_view.rendering.stop()
+            self.world_view.rendering = None
+        super().closeEvent(event)
+        QApplication.quit()
 
     @called_positionally
     def show_time(self, time: float) -> None:
