@@ -335,13 +335,6 @@ class DAiSyCableDemonstration:
     How many segments the cable is simulated with.
     """
 
-    grip_depth: float = 0.02
-    """
-    How far beyond the tool frame, along the approach axis, the ridges of DAiSy's
-    fingertips grip a cable that crosses the fingers, in metres: about the middle of the
-    ridges, which reach from 8 mm to 31 mm beyond the tool frame.
-    """
-
     finger_position_on_cable: float = 0.041
     """
     The position of a gripper's finger joint when it closes on the cable, in metres. It
@@ -761,17 +754,8 @@ class DAiSyCableDemonstration:
             )
         )
 
-    def grip_point(
-        self, *, world_T_tool: NDArray[numpy.float64]
-    ) -> NDArray[numpy.float64]:
-        """
-        :param world_T_tool: The pose of a gripper's tool frame.
-        :return: The point that gripper grips a cable crossing its fingers at.
-        """
-        return world_T_tool[:3, 3] + self.grip_depth * world_T_tool[:3, 2]
-
+    @staticmethod
     def tool_pose(
-        self,
         *,
         world: World,
         grip_point: NDArray[numpy.float64],
@@ -780,16 +764,17 @@ class DAiSyCableDemonstration:
     ) -> Pose3Dimensional:
         """
         :param world: The world.
-        :param grip_point: Where the gripper is to grip, in the frame of the world root.
+        :param grip_point: Where the gripper is to grip, in the frame of the world root;
+            the tool frame of DAiSy's grippers sits in the middle of the fingertips'
+            ridges, where they grip a cable crossing them.
         :param pointing: The direction the gripper is to point along.
         :param closing: The direction its fingers are to close along.
         :return: The pose of the tool frame that grips there.
         """
         rotation = numpy.stack([closing, numpy.cross(pointing, closing), pointing], 1)
-        position = grip_point - self.grip_depth * pointing
         x, y, z, w = Rotation.from_matrix(rotation).as_quat()
         return Pose3Dimensional.from_xyz_quaternion(
-            *position, x, y, z, w, reference_frame=world.root
+            *grip_point, x, y, z, w, reference_frame=world.root
         )
 
     def close_on_cable(self, *, gripper: DAiSyGripper) -> JointPositionList:
@@ -815,11 +800,9 @@ class DAiSyCableDemonstration:
         :param gripper: A gripper of the robot.
         :return: Where the gripper grips a cable as the physics has it now.
         """
-        return self.grip_point(
-            world_T_tool=MujocoBodyPoses(simulator=simulation.simulator).world_T_body(
-                body=gripper.tool_frame
-            )
-        )
+        return MujocoBodyPoses(simulator=simulation.simulator).world_T_body(
+            body=gripper.tool_frame
+        )[:3, 3]
 
     @staticmethod
     def table_top(*, world: World) -> float:
