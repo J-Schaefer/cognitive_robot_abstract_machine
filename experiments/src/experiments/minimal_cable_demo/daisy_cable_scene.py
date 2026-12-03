@@ -451,7 +451,9 @@ class DAiSyCableDemonstration:
         simulated_daisy = DAiSy.from_world(world)
         if not self.uses_running_giskard:
             return world, simulated_daisy
-        self.ros_session = RobotDemonstrationRosSession.start(self.ros_node_name)
+        self.ros_session = RobotDemonstrationRosSession.start(
+            node_name=self.ros_node_name
+        )
         self.giskard_world = join_shared_world(
             self.ros_session.node, timeout_seconds=WORLD_FETCH_TIMEOUT_SECONDS
         )
