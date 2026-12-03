@@ -26,11 +26,23 @@ from semantic_digital_twin.world_description.world_entity import Body
 
 
 @pytest.fixture
-def l_shaped_cable() -> DeformableCable:
+def empty_world() -> World:
+    """
+    A world of nothing but its root.
+    """
+    world = World()
+    with world.modify_world():
+        world.add_body(Body(name=PrefixedName("root")))
+    return world
+
+
+@pytest.fixture
+def l_shaped_cable(empty_world) -> DeformableCable:
     """
     A cable running 0.3 m down and then 0.2 m along x, in ten segments.
     """
     return DeformableCable.along_polyline(
+        world=empty_world,
         name=PrefixedName("cable"),
         polyline=[
             Point3Dimensional(0, 0, 0.3),
@@ -77,15 +89,48 @@ def test_a_cable_along_a_polyline_starts_and_ends_at_its_ends(l_shaped_cable):
     """
     The first and last node of a cable laid along a polyline are the polyline's ends.
     """
-    numpy.testing.assert_allclose(l_shaped_cable.nodes[0].to_np()[:3], [0, 0, 0.3])
-    numpy.testing.assert_allclose(l_shaped_cable.nodes[-1].to_np()[:3], [0.2, 0, 0])
+    corners = l_shaped_cable.centreline.corners
+    numpy.testing.assert_allclose(corners[0], [0, 0, 0.3], atol=1e-12)
+    numpy.testing.assert_allclose(corners[-1], [0.2, 0, 0], atol=1e-12)
 
 
 def test_a_cable_along_a_polyline_has_one_node_more_than_segments(l_shaped_cable):
     """
     A cable of ten segments has eleven nodes.
     """
-    assert len(l_shaped_cable.nodes) == 11
+    assert len(l_shaped_cable.node_bodies) == 11
+
+
+def test_each_node_body_points_along_the_segment_after_it(l_shaped_cable):
+    """
+    The z axis of every node body but the last points along the segment after its node,
+    and that of the last along the segment before it.
+    """
+    world = l_shaped_cable._world
+    corners = l_shaped_cable.centreline.corners
+    segments = numpy.diff(corners, axis=0)
+    directions = segments / numpy.linalg.norm(segments, axis=1, keepdims=True)
+    expected = numpy.vstack([directions, directions[-1:]])
+
+    z_axes = numpy.array(
+        [
+            world.compute_forward_kinematics_np(world.root, body)[:3, 2]
+            for body in l_shaped_cable.node_bodies
+        ]
+    )
+
+    numpy.testing.assert_allclose(z_axes, expected, atol=1e-12)
+
+
+def test_moving_the_nodes_moves_the_node_bodies_in_the_world(l_shaped_cable):
+    """
+    Moving a cable's nodes puts its node bodies there in the world's state.
+    """
+    moved = l_shaped_cable.centreline.corners + [0.1, -0.2, 0.05]
+
+    l_shaped_cable.move_nodes_to(positions=moved)
+
+    numpy.testing.assert_allclose(l_shaped_cable.centreline.corners, moved, atol=1e-12)
 
 
 def test_a_cable_along_a_polyline_is_as_long_as_the_polyline(l_shaped_cable):
@@ -113,12 +158,13 @@ def test_no_point_lies_beyond_the_end_of_a_cable(l_shaped_cable):
         l_shaped_cable.point_at_arc_length(arc_length=0.6)
 
 
-def test_a_cable_needs_at_least_one_segment():
+def test_a_cable_needs_at_least_one_segment(empty_world):
     """
     A cable cannot be laid along a polyline in zero segments.
     """
     with pytest.raises(TooFewCableSegmentsError):
         DeformableCable.along_polyline(
+            world=empty_world,
             name=PrefixedName("cable"),
             polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
             number_of_segments=0,
@@ -161,21 +207,17 @@ def test_a_round_cable_resists_twisting_with_twice_its_second_moment_of_area():
 # %% the cable in a world
 
 
-def test_two_cables_of_different_names_are_both_part_of_a_world():
+def test_two_cables_of_different_names_are_both_part_of_a_world(empty_world):
     """
     A world holds two cables of different names side by side.
     """
-    world = World()
-    with world.modify_world():
-        world.add_body(Body(name=PrefixedName("root")))
-        for name in ("first", "second"):
-            world.add_semantic_annotation(
-                DeformableCable.along_polyline(
-                    name=PrefixedName(name),
-                    polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
-                    number_of_segments=2,
-                    radius=0.0025,
-                )
-            )
+    for name in ("first", "second"):
+        DeformableCable.along_polyline(
+            world=empty_world,
+            name=PrefixedName(name),
+            polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
+            number_of_segments=2,
+            radius=0.0025,
+        )
 
-    assert len(world.get_semantic_annotations_by_type(DeformableCable)) == 2
+    assert len(empty_world.get_semantic_annotations_by_type(DeformableCable)) == 2

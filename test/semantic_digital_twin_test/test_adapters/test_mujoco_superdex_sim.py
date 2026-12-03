@@ -53,16 +53,15 @@ def table_and_cable_simulation():
                 ),
             )
         )
-        world.add_semantic_annotation(
-            DeformableCable.along_polyline(
-                name=PrefixedName("cable"),
-                polyline=[
-                    Point3Dimensional(-0.1, 0, 0.45, reference_frame=root),
-                    Point3Dimensional(0.2, 0, 0.45, reference_frame=root),
-                ],
-                number_of_segments=15,
-                radius=0.0025,
-            )
+        DeformableCable.along_polyline(
+            world=world,
+            name=PrefixedName("cable"),
+            polyline=[
+                Point3Dimensional(-0.1, 0, 0.45, reference_frame=root),
+                Point3Dimensional(0.2, 0, 0.45, reference_frame=root),
+            ],
+            number_of_segments=15,
+            radius=0.0025,
         )
     simulation = MujocoSuperdexSim(world=world, colliding_bodies=[table], headless=True)
     simulation.start_stepped_simulation()
@@ -106,4 +105,23 @@ def test_stepping_the_simulation_drops_the_cable_onto_the_table(
     )
     assert cable.centreline.corners[:, 2].min() == pytest.approx(
         table_top + cable.radius, abs=1e-3
+    )
+
+
+def test_mujoco_shows_the_cable_where_the_world_has_it(table_and_cable_simulation):
+    """
+    After the cable fell onto the table, MuJoCo has every node body of the cable where
+    the world's state puts it.
+    """
+    world, table, simulation = table_and_cable_simulation
+    [cable] = world.get_semantic_annotations_by_type(DeformableCable)
+
+    for _ in range(25):
+        simulation.step_simulation(timedelta(milliseconds=20))
+
+    body_poses = MujocoBodyPoses(simulator=simulation.simulator)
+    numpy.testing.assert_allclose(
+        [body_poses.world_T_body(body=body)[:3, 3] for body in cable.node_bodies],
+        cable.centreline.corners,
+        atol=1e-4,
     )

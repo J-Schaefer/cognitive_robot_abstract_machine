@@ -400,8 +400,11 @@ Always validate the target pose before spawning:
 Cables do not fit MuJoCo's rigid bodies well. A
 {py:class}`~semantic_digital_twin.semantic_annotations.deformable_cable.DeformableCable`
 describes a cable by its centreline, its radius and its
-{py:class}`~semantic_digital_twin.semantic_annotations.deformable_cable.RodMaterial`,
-and creates no bodies. It is simulated as a Cosserat rod by
+{py:class}`~semantic_digital_twin.semantic_annotations.deformable_cable.RodMaterial`.
+Each node of the centreline is a body of the world on a free connection, carrying only
+visual shapes. A simulation moves the cable by changing the world's state, so the cable
+reaches everything that follows the world, such as forward kinematics, synchronized worlds,
+RViz and the MuJoCo viewer. It is simulated as a Cosserat rod by
 [SuperDex](https://github.com/facebookresearch/project_superdex), next to the MuJoCo
 simulation of the world's rigid bodies. SuperDex ships for CPython 3.12 only, so it is an
 optional extra:
@@ -429,14 +432,13 @@ from semantic_digital_twin.semantic_annotations.deformable_cable import Deformab
 from krrood_spatial_math.spatial_types import Point3
 
 cable = DeformableCable.along_polyline(
+    world=world,
     name=PrefixedName("cable"),
     polyline=[Point3(0.3, 0.6, 1.0, reference_frame=world.root),
               Point3(0.3, 0.6, 0.7, reference_frame=world.root)],
     number_of_segments=15,
     radius=0.0025,
 )
-with world.modify_world():
-    world.add_semantic_annotation(cable)
 
 simulation = MujocoSuperdexSim(world=world, colliding_bodies=[table, *finger_tips])
 simulation.start_stepped_simulation()
@@ -455,5 +457,4 @@ cable up from its table and lays it down elsewhere (`pick_and_place`). With
 `--running-giskard` either sends the robot's motions to a Giskard node already running,
 whose commanded joint positions the simulated robot replays, instead of controlling it
 with a Giskard in its own process. Either records a video of the run with
-`--headless --video <file>.mp4`, drawing the cables into the frames with
-{py:meth}`~semantic_digital_twin.adapters.superdex.mujoco_cable_simulation.MujocoSuperdexSim.draw_cables`.
+`--headless --video <file>.mp4`.

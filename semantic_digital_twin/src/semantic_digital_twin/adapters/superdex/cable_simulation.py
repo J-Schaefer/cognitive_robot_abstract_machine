@@ -17,7 +17,6 @@ from itertools import pairwise
 import numpy
 import superdex.physics as superdex_physics
 from krrood.patterns.classproperty import classproperty
-from krrood_spatial_math.spatial_types import Point3Dimensional
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation, Slerp
 from typing_extensions import Any, Self
@@ -141,7 +140,7 @@ class SimulatedCable:
 
     cable: DeformableCable
     """
-    The cable of the world, whose nodes this rod updates.
+    The cable of the world, whose nodes this rod moves.
     """
 
     actor: Any
@@ -302,18 +301,6 @@ class SimulatedCable:
         self.actor.set_node_velocities_local(
             numpy.zeros(len(self.actor.get_displacements()))
         )
-
-    def publish(self) -> None:
-        """
-        Write where the rod's nodes are now into the cable of the world.
-        """
-        reference_frame = self.cable.nodes[0].reference_frame
-        self.cable.nodes = [
-            Point3Dimensional.from_iterable(
-                data=position, reference_frame=reference_frame
-            )
-            for position in self.node_positions
-        ]
 
 
 # %% colliders
@@ -630,8 +617,8 @@ class SuperdexCableSimulation:
     def step(self, *, duration: timedelta) -> None:
         """
         Advance the cables by a period, sweeping the colliders and pins from where
-        their bodies were at the previous step to where they are now, and write the
-        cables' new nodes into the world.
+        their bodies were at the previous step to where they are now, and move the
+        cables' node bodies in the world to the new nodes.
 
         :param duration: How much simulated time to advance.
         :raises CableSimulationDivergedError: If the solver diverged.
@@ -659,8 +646,9 @@ class SuperdexCableSimulation:
         self._previous_world_T_bodies = {
             body: motion.end for body, motion in motions.items()
         }
-        for cable in self.cables:
-            cable.publish()
+        with self.world.batch_state_changes():
+            for cable in self.cables:
+                cable.cable.move_nodes_to(positions=cable.node_positions)
 
     def pin(self, *, cable: DeformableCable, node_index: int, body: Body) -> CablePin:
         """

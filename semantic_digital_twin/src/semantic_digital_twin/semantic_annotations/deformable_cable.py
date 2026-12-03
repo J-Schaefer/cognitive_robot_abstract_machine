@@ -1,6 +1,6 @@
 """
 Cables that bend, twist and stretch, described by their centreline and the material they
-are made of.
+are made of; the nodes of the centreline are bodies of the world.
 """
 
 from __future__ import annotations
@@ -10,17 +10,30 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 import numpy
-from krrood_spatial_math.spatial_types import Point3Dimensional
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+)
 from numpy.typing import NDArray
-from typing_extensions import Self
+from scipy.spatial.transform import Rotation
+from typing_extensions import TYPE_CHECKING, Self
 
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.exceptions import (
     ArcLengthOutsideCableError,
     TooFewCableSegmentsError,
 )
-from semantic_digital_twin.world_description.geometry import Color
-from semantic_digital_twin.world_description.world_entity import SemanticAnnotation
+from semantic_digital_twin.world_description.connections import Connection6DoF
+from semantic_digital_twin.world_description.geometry import Color, Cylinder, Sphere
+from semantic_digital_twin.world_description.shape_collection import ShapeCollection
+from semantic_digital_twin.world_description.world_entity import (
+    Body,
+    GravityCompensation,
+    SemanticAnnotation,
+)
+
+if TYPE_CHECKING:
+    from semantic_digital_twin.world import World
 
 # %% polyline geometry
 
@@ -138,8 +151,8 @@ class DeformableCable(SemanticAnnotation):
     A cable with a circular cross section that bends, twists and stretches, described by
     its centreline.
 
-    The cable has no bodies: its shape is the polyline of :attr:`nodes`, which a
-    deformable body simulation keeps up to date.
+    Each node of the centreline is a body of the world, so a deformable body simulation
+    that moves the nodes changes the world's state like any other motion.
     """
 
     radius: float
@@ -152,21 +165,21 @@ class DeformableCable(SemanticAnnotation):
     What the cable is made of.
     """
 
-    nodes: list[Point3Dimensional] = field(default_factory=list)
+    node_bodies: list[Body] = field(default_factory=list)
     """
-    The centreline from one end of the cable to the other, in the frame of the world
-    root.
-    """
+    One body per node, from one end of the cable to the other, each on a
+    :class:`~semantic_digital_twin.world_description.connections.Connection6DoF` from
+    the world root.
 
-    color: Color = field(default_factory=Color.WHITE)
-    """
-    The colour the cable is drawn in.
+    A body's origin is its node and its z axis points along the segment after the node,
+    or the one before it at the last node.
     """
 
     @classmethod
     def along_polyline(
         cls,
         *,
+        world: World,
         name: PrefixedName,
         polyline: list[Point3Dimensional],
         number_of_segments: int,
@@ -175,8 +188,14 @@ class DeformableCable(SemanticAnnotation):
         color: Color | None = None,
     ) -> Self:
         """
-        Create a cable laid along a polyline, with nodes spaced evenly along it.
+        Add a cable to a world, laid along a polyline with nodes spaced evenly along it.
 
+        Every node body shows a sphere of the cable's radius and, but for the last, a
+        cylinder as long as the segment after it; the bodies have no collision shapes,
+        and a rigid body simulation carries their weight, as they move only with the
+        cable.
+
+        :param world: The world to add the cable to.
         :param name: The name of the cable.
         :param polyline: The corners the cable runs through, from one end to the other,
             in the frame of the world root.
@@ -184,36 +203,101 @@ class DeformableCable(SemanticAnnotation):
         :param radius: Radius of the cross section, in metres.
         :param material: What the cable is made of; the default material if ``None``.
         :param color: The colour the cable is drawn in; white if ``None``.
-        :return: The cable, not yet part of a world.
+        :return: The cable.
         :raises TooFewCableSegmentsError: If ``number_of_segments`` is below one.
         """
         if number_of_segments < 1:
             raise TooFewCableSegmentsError(number_of_segments=number_of_segments)
-        corners = Polyline(
-            corners=numpy.array([point.to_np()[:3] for point in polyline])
+        corners = (
+            Polyline(corners=numpy.array([point.to_np()[:3] for point in polyline]))
+            .resampled(number_of_segments=number_of_segments)
+            .corners
         )
-        reference_frame = polyline[0].reference_frame
-        return cls(
+        shape_color = color if color is not None else Color.WHITE()
+        segment_lengths = numpy.linalg.norm(numpy.diff(corners, axis=0), axis=1)
+        cable = cls(
             name=name,
             radius=radius,
             material=material if material is not None else RodMaterial(),
-            color=color if color is not None else Color.WHITE(),
-            nodes=[
-                Point3Dimensional.from_iterable(
-                    data=corner, reference_frame=reference_frame
-                )
-                for corner in corners.resampled(
-                    number_of_segments=number_of_segments
-                ).corners
-            ],
         )
+        root = world.root
+        with world.modify_world():
+            for index in range(len(corners)):
+                shapes = [Sphere(radius=radius, color=shape_color)]
+                if index < number_of_segments:
+                    shapes.append(
+                        Cylinder(
+                            width=2.0 * radius,
+                            height=segment_lengths[index],
+                            origin=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                                z=segment_lengths[index] / 2.0
+                            ),
+                            color=shape_color,
+                        )
+                    )
+                body = Body(
+                    name=PrefixedName(f"{name.name}_node_{index}", name.prefix),
+                    visual=ShapeCollection(shapes),
+                )
+                body.add_simulator_property(GravityCompensation())
+                world.add_body(body)
+                world.add_connection(
+                    Connection6DoF.create_with_dofs(
+                        world=world, parent=root, child=body
+                    )
+                )
+                cable.node_bodies.append(body)
+            world.add_semantic_annotation(cable)
+            cable.move_nodes_to(positions=corners)
+        return cable
+
+    def move_nodes_to(self, *, positions: NDArray[numpy.float64]) -> None:
+        """
+        Move the node bodies to new positions, turning each to point along its segment,
+        and announce the new state of the world once.
+
+        :param positions: Where the nodes are, in the frame of the world root, of shape
+            ``(number of nodes, 3)``.
+        """
+        tangents = numpy.diff(positions, axis=0)
+        tangents = numpy.vstack([tangents, tangents[-1:]])
+        tangents /= numpy.linalg.norm(tangents, axis=1, keepdims=True)
+        # The rotation turning the z axis onto each tangent, about their common normal.
+        axes = numpy.cross([0.0, 0.0, 1.0], tangents)
+        sines = numpy.linalg.norm(axes, axis=1)
+        angles = numpy.arctan2(sines, tangents[:, 2])
+        rotation_vectors = numpy.where(
+            (sines > 1.0e-12)[:, None],
+            axes / numpy.maximum(sines, 1.0e-12)[:, None] * angles[:, None],
+            numpy.outer(tangents[:, 2] < 0.0, [math.pi, 0.0, 0.0]),
+        )
+        quaternions = Rotation.from_rotvec(rotation_vectors).as_quat()
+        world = self._world
+        with world._world_lock:
+            for body, position, quaternion in zip(
+                self.node_bodies, positions, quaternions
+            ):
+                for degree_of_freedom, value in zip(
+                    body.parent_connection.passive_dofs, [*position, *quaternion]
+                ):
+                    world.state[degree_of_freedom.id].position = value
+            world.notify_state_change()
 
     @property
     def centreline(self) -> Polyline:
         """
-        The polyline through the nodes.
+        The polyline through the nodes, in the frame of the world root.
         """
-        return Polyline(corners=numpy.array([node.to_np()[:3] for node in self.nodes]))
+        return Polyline(
+            corners=numpy.array(
+                [
+                    self._world.compute_forward_kinematics_np(self._world.root, body)[
+                        :3, 3
+                    ]
+                    for body in self.node_bodies
+                ]
+            )
+        )
 
     @property
     def length(self) -> float:
@@ -278,7 +362,7 @@ class DeformableCable(SemanticAnnotation):
         The point on the centreline a given distance from its first node.
 
         :param arc_length: The distance along the centreline, in metres.
-        :return: The point, in the frame of the nodes.
+        :return: The point, in the frame of the world root.
         :raises ArcLengthOutsideCableError: If the distance is negative or longer than
             the cable.
         """
@@ -289,5 +373,5 @@ class DeformableCable(SemanticAnnotation):
             )
         return Point3Dimensional.from_iterable(
             data=centreline.point_at(arc_length=arc_length),
-            reference_frame=self.nodes[0].reference_frame,
+            reference_frame=self._world.root,
         )

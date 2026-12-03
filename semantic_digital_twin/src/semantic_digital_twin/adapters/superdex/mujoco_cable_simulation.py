@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from itertools import pairwise
 from pathlib import Path
 
 import mujoco
@@ -60,7 +59,8 @@ class MujocoSuperdexSim(MujocoSim):
 
     Only the stepped simulation advances the cables: every
     :meth:`step_simulation` steps MuJoCo and then the cables over the same period. The
-    cables push nothing back onto the rigid bodies.
+    cables push nothing back onto the rigid bodies; MuJoCo shows a cable through the
+    visual shapes of its node bodies, which follow the world's state.
     """
 
     cable_simulation: SuperdexCableSimulation
@@ -111,42 +111,7 @@ class MujocoSuperdexSim(MujocoSim):
     def step_simulation(self, duration: timedelta) -> None:
         """
         Advance the rigid bodies as :meth:`MujocoSim.step_simulation` does, then the
-        cables over the same period; the viewer draws the cables as they were before the
-        step.
+        cables over the same period.
         """
-        if not self.simulator.headless:
-            scene = self.simulator.renderer.user_scn
-            scene.ngeom = 0
-            self.draw_cables(scene=scene)
         super().step_simulation(duration)
         self.cable_simulation.step(duration=duration)
-
-    def draw_cables(self, *, scene: mujoco.MjvScene) -> None:
-        """
-        Draw every cable as a chain of capsules into a scene, after what is drawn there
-        already.
-
-        :param scene: The scene to draw into.
-        """
-        for simulated_cable in self.cable_simulation.cables:
-            cable = simulated_cable.cable
-            rgba = numpy.array(cable.color.to_rgba(), dtype=numpy.float32)
-            positions = cable.centreline.corners
-            for start, end in pairwise(positions):
-                geometry = scene.geoms[scene.ngeom]
-                mujoco.mjv_initGeom(
-                    geometry,
-                    mujoco.mjtGeom.mjGEOM_CAPSULE,
-                    numpy.zeros(3),
-                    numpy.zeros(3),
-                    numpy.eye(3).flatten(),
-                    rgba,
-                )
-                mujoco.mjv_connector(
-                    geometry,
-                    mujoco.mjtGeom.mjGEOM_CAPSULE,
-                    cable.radius,
-                    start,
-                    end,
-                )
-                scene.ngeom += 1

@@ -207,7 +207,6 @@ class CableVideo:
         camera.azimuth = self.azimuth
         camera.elevation = self.elevation
         self._renderer.update_scene(data, camera=camera)
-        simulation.draw_cables(scene=self._renderer.scene)
         return self._renderer.render()
 
     def write(self) -> None:
@@ -673,7 +672,8 @@ class DAiSyCableDemonstration:
             [*self.cable_end, self.table_top(world=world) + self.cable_radius]
         )
         start = end - numpy.array([self.cable_length, 0.0, 0.0])
-        cable = DeformableCable.along_polyline(
+        return DeformableCable.along_polyline(
+            world=world,
             name=PrefixedName("cable"),
             polyline=[
                 Point3Dimensional(*start, reference_frame=world.root),
@@ -683,9 +683,6 @@ class DAiSyCableDemonstration:
             radius=self.cable_radius,
             color=self.cable_color,
         )
-        with world.modify_world():
-            world.add_semantic_annotation(cable)
-        return cable
 
     def pick_point(self, *, cable: DeformableCable) -> NDArray[numpy.float64]:
         """

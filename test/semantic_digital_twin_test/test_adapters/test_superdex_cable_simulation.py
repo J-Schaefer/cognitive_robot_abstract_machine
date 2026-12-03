@@ -132,6 +132,7 @@ def build_cable_scene(
             world.add_connection(connection)
             finger_connections.append(connection)
         cable = DeformableCable.along_polyline(
+            world=world,
             name=PrefixedName("cable"),
             polyline=[
                 Point3Dimensional(*end, reference_frame=root) for end in cable_ends
@@ -139,7 +140,6 @@ def build_cable_scene(
             number_of_segments=25,
             radius=0.0025,
         )
-        world.add_semantic_annotation(cable)
     return CableScene(
         world=world, table=table, finger_connections=finger_connections, cable=cable
     )
@@ -198,6 +198,23 @@ def test_a_body_without_collision_shapes_cannot_collide_with_a_cable(cable_world
             colliding_bodies=[world.root],
             body_poses=KinematicBodyPoses(world=world),
         )
+
+
+def test_a_step_moves_the_node_bodies_onto_the_simulated_nodes(cable_world):
+    """
+    After a step, the world's state puts the cable's node bodies where the rod's nodes
+    are.
+    """
+    cable_world.place_fingers(half_gap=0.02, height=0.15)
+    simulation = cable_world.create_simulation()
+
+    step_for(simulation=simulation, duration=timedelta(seconds=0.2))
+
+    numpy.testing.assert_allclose(
+        cable_world.cable.centreline.corners,
+        simulation.cables[0].node_positions,
+        atol=1e-9,
+    )
 
 
 # %% contact
@@ -292,7 +309,7 @@ def test_a_node_a_cable_does_not_have_cannot_be_pinned(cable_world):
 
     with pytest.raises(CableNodeOutOfRangeError):
         simulation.pin(
-            cable=cable, node_index=len(cable.nodes), body=cable_world.world.root
+            cable=cable, node_index=len(cable.node_bodies), body=cable_world.world.root
         )
 
 
