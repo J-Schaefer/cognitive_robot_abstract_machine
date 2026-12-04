@@ -1,3 +1,7 @@
+"""
+Recording one seed of the cable demo with and without replanning, side by side.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -7,9 +11,10 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
-from experiments.daisy_cable_replanning.replanning import (
-    ReplanningParameters,
-    RetractTarget,
+from experiments.daisy_cable_replanning.replanning import ReplanningParameters
+from experiments.daisy_cable_replanning.replanning_strategies import RetractTarget
+from experiments.daisy_cable_replanning.shoulder_pan_turn import (
+    ShoulderPanTurnSettings,
 )
 from experiments.daisy_cable_replanning.summary import ExperimentOutcome
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
@@ -28,6 +33,9 @@ class VideoCaption(StrEnum):
     WITH_COLLISION_AVOIDANCE = "Giskard with collision avoidance"
     WITH_STAGNATION_REPLANNING = "Giskard with collision avoidance + OMPL when stuck"
     WITH_ELBOW_FLIP = "Giskard with collision avoidance + elbow flip when stuck"
+    WITH_SHOULDER_PAN_TURN = (
+        "Giskard with collision avoidance + shoulder pan turn when stuck"
+    )
 
 
 @dataclass
@@ -145,6 +153,12 @@ class ReplanningVideo:
     instead of around :attr:`illegal_joint_states`.
     """
 
+    replans_on_contact: bool = False
+    """
+    Whether the replanning trial also replans motions whose arm nearly touches a body it
+    may not touch, with :attr:`replans_on_stagnation`.
+    """
+
     retract_target: RetractTarget | None = None
     """
     Where the replanning trial retracts a stuck arm to before replanning, or ``None`` to
@@ -155,6 +169,12 @@ class ReplanningVideo:
     """
     How the replanning trial flips the elbow of a stuck arm, or ``None`` to plan a path
     with OMPL instead.
+    """
+
+    shoulder_pan_turn: ShoulderPanTurnSettings | None = None
+    """
+    How the replanning trial turns the shoulder pan joint of a stuck arm, or ``None`` to
+    plan a path with OMPL instead.
     """
 
     replanning_parameters: ReplanningParameters = field(
@@ -208,9 +228,11 @@ class ReplanningVideo:
         """
         if not self.replans_on_stagnation:
             return VideoCaption.WITH_REPLANNING
-        if self.elbow_flip is None:
-            return VideoCaption.WITH_STAGNATION_REPLANNING
-        return VideoCaption.WITH_ELBOW_FLIP
+        if self.elbow_flip is not None:
+            return VideoCaption.WITH_ELBOW_FLIP
+        if self.shoulder_pan_turn is not None:
+            return VideoCaption.WITH_SHOULDER_PAN_TURN
+        return VideoCaption.WITH_STAGNATION_REPLANNING
 
     @staticmethod
     def _frames_of(video: Path) -> list[np.ndarray]:
@@ -233,8 +255,10 @@ class ReplanningVideo:
             files=TrialFiles(directory=directory, number=0),
             illegal_joint_states=self.illegal_joint_states if replans else [],
             replans_on_stagnation=replans and self.replans_on_stagnation,
+            replans_on_contact=replans and self.replans_on_contact,
             retract_target=self.retract_target if replans else None,
             elbow_flip=self.elbow_flip if replans else None,
+            shoulder_pan_turn=self.shoulder_pan_turn if replans else None,
             replanning_parameters=self.replanning_parameters,
             collision_avoidance=self.collision_avoidance,
             video=directory / f"{name}.mp4",

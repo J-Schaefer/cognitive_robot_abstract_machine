@@ -21,6 +21,10 @@ from experiments.daisy_cable_replanning.collisions import (
     ActiveMotionTracker,
     ArmCollisionPairs,
 )
+from experiments.daisy_cable_replanning.command_line import (
+    _parser,
+    _replanning_parameters,
+)
 from experiments.daisy_cable_replanning.replanning import (
     PathSinceLastClearJointState,
     PathSinceMotionStart,
@@ -28,13 +32,13 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplanningLog,
     ReplanningParameters,
     RetractAlongRememberedPath,
-    RetractTarget,
-    StagnationReplanning,
     StallWatchedJoints,
 )
-from experiments.daisy_cable_replanning.command_line import (
-    _parser,
-    _replanning_parameters,
+from experiments.daisy_cable_replanning.replanning_strategies import (
+    ComposedReplanning,
+    PlannedPathRecovery,
+    RetractTarget,
+    Stalling,
 )
 from experiments.daisy_cable_replanning.trials import (
     CableDemoTrial,
@@ -200,24 +204,47 @@ def test_path_since_motion_start_keeps_the_whole_path_while_the_arm_is_clear(
 # %% plan transformation
 
 
+def _stagnation_replanning(
+    tmp_path: Path,
+    parameters: ReplanningParameters,
+    retract_target: RetractTarget | None = None,
+) -> ComposedReplanning:
+    """
+    :return: Replanning of stalled goals by OMPL, after retracting to the target if one
+        is given.
+    """
+    return ComposedReplanning(
+        parameters=parameters,
+        replanning_log=ReplanningLog(
+            path=tmp_path / "log.jsonl", trial=0, motion_tracker=ActiveMotionTracker()
+        ),
+        triggers=[Stalling()],
+        retreat=(
+            None
+            if retract_target is None
+            else retract_target.retreat(parameters=parameters)
+        ),
+        recovery=PlannedPathRecovery(avoids_collisions=False),
+    )
+
+
 @pytest.mark.parametrize("retract_target", [None, *RetractTarget])
 def test_stagnation_replanning_puts_a_copy_of_the_goal_under_failure_handling(
     parked_daisy_world: World,
     tmp_path: Path,
     retract_target: RetractTarget | None,
 ):
+    """
+    Every retract target keeps the goal's pose and tool frame under failure handling.
+    """
     robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
     original = CartesianPose(
         tip_link=robot.right_arm.end_effector.tool_frame,
         goal_pose=Pose(reference_frame=parked_daisy_world.root),
     )
     plan = Sequence(nodes=[original])
-    transformation = StagnationReplanning(
-        parameters=ReplanningParameters(),
-        replanning_log=ReplanningLog(
-            path=tmp_path / "log.jsonl", trial=0, motion_tracker=ActiveMotionTracker()
-        ),
-        retract_target=retract_target,
+    transformation = _stagnation_replanning(
+        tmp_path, ReplanningParameters(), retract_target
     )
     executor = KinematicallySimulatedPlanExecutor(
         context=StatechartContext.with_extensions(
@@ -251,6 +278,9 @@ def test_stall_waits_for_the_chosen_arm_joints(
     tmp_path: Path,
     stall_watched_joints: StallWatchedJoints | None,
 ):
+    """
+    The stall trigger waits for the joints the parameters name.
+    """
     robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
     plan = Sequence(
         nodes=[
@@ -269,16 +299,7 @@ def test_stall_waits_for_the_chosen_arm_joints(
             extensions=[
                 RobotAccess(robot=robot),
                 PlanRewriting(
-                    transformations=[
-                        StagnationReplanning(
-                            parameters=parameters,
-                            replanning_log=ReplanningLog(
-                                path=tmp_path / "log.jsonl",
-                                trial=0,
-                                motion_tracker=ActiveMotionTracker(),
-                            ),
-                        )
-                    ]
+                    transformations=[_stagnation_replanning(tmp_path, parameters)]
                 ),
             ],
         )
@@ -363,13 +384,11 @@ def test_trial_command_line_carries_the_stall_parameters(tmp_path: Path):
 def test_a_goal_that_does_not_allow_replanning_is_left_as_it_is(
     parked_daisy_world: World, tmp_path: Path
 ):
+    """
+    A goal that forbids replanning is not rewritten.
+    """
     robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
-    transformation = StagnationReplanning(
-        parameters=ReplanningParameters(),
-        replanning_log=ReplanningLog(
-            path=tmp_path / "log.jsonl", trial=0, motion_tracker=ActiveMotionTracker()
-        ),
-    )
+    transformation = _stagnation_replanning(tmp_path, ReplanningParameters())
 
     assert not transformation.is_applicable(
         CartesianPose(

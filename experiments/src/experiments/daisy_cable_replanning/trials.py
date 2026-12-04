@@ -1,3 +1,7 @@
+"""
+Running the cable demo once per trial, each in a process of its own, and as an experiment of many trials.
+"""
+
 from __future__ import annotations
 
 import json
@@ -21,18 +25,30 @@ from experiments.daisy_cable_replanning.collisions import (
     ArmCollisionRecorder,
     IllegalJointStateDatabase,
 )
-from experiments.daisy_cable_replanning.elbow_flip import (
-    ElbowFlipReplanning,
-    ElbowFlipSettings,
-)
+from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
 from experiments.daisy_cable_replanning.replanning import (
-    IllegalJointStateReplanning,
     ReplanningLog,
     ReplanningParameters,
     ReplanningTransformation,
-    RetractTarget,
-    StagnationReplanning,
     StallWatchedJoints,
+)
+from experiments.daisy_cable_replanning.replanning_strategies import (
+    ComposedReplanning,
+    ElbowFlipRecovery,
+    NearContact,
+    NearIllegalJointState,
+    PlannedPathRecovery,
+    Recovery,
+    ReplanningTrigger,
+    RetraceRecentControlCycles,
+    RetractTarget,
+    RetractToLastSafeJointState,
+    Retreat,
+    ShoulderPanTurnRecovery,
+    Stalling,
+)
+from experiments.daisy_cable_replanning.shoulder_pan_turn import (
+    ShoulderPanTurnSettings,
 )
 from experiments.trial_review.database import (
     DatabaseFileName,
@@ -119,10 +135,14 @@ class TrialOption(StrEnum):
     ILLEGAL_JOINT_STATES = "--illegal-joint-states"
     COLLISION_AVOIDANCE = "--collision-avoidance"
     ON_STAGNATION = "--on-stagnation"
+    ON_CONTACT = "--on-contact"
+    CONTACT_DISTANCE = "--contact-distance"
     RETRACT_TO = "--retract-to"
     ELBOW_FLIP = "--elbow-flip"
     NO_RETRACE = "--no-retrace"
     JOINT_LIMIT_MARGIN = "--joint-limit-margin"
+    SHOULDER_PAN_TURN = "--shoulder-pan-turn"
+    TURN_WITH_COLLISION_AVOIDANCE = "--turn-with-collision-avoidance"
     STALL_WAITS_FOR_JOINTS = "--stall-waits-for-joints"
     JOINT_STANDSTILL_VELOCITY = "--joint-standstill-velocity"
     VIDEO = "--video"
@@ -338,6 +358,13 @@ class CableDemoTrial:
     there are no :attr:`illegal_joint_states` to replan around.
     """
 
+    replans_on_contact: bool = False
+    """
+    Whether a motion replanned on stagnation is also replanned once its arm comes
+    closer than :attr:`ReplanningParameters.contact_trigger_distance` to a body it may
+    not touch.
+    """
+
     retract_target: RetractTarget | None = None
     """
     Where an arm whose motion is replanned on stagnation retracts to first, or ``None``
@@ -348,6 +375,13 @@ class CableDemoTrial:
     """
     How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
     to plan a path with OMPL instead.
+    """
+
+    shoulder_pan_turn: ShoulderPanTurnSettings | None = None
+    """
+    How a motion replanned on stagnation is recovered by turning the shoulder pan joint
+    half a turn, after retracting to :attr:`retract_target`, or ``None`` to plan a path
+    with OMPL instead; ignored with :attr:`elbow_flip`.
     """
 
     recording: TrialRecording | None = None
@@ -390,6 +424,12 @@ class CableDemoTrial:
             arguments.append(TrialOption.COLLISION_AVOIDANCE)
         if self.replans_on_stagnation:
             arguments.append(TrialOption.ON_STAGNATION)
+        if self.replans_on_contact:
+            arguments += [
+                TrialOption.ON_CONTACT,
+                TrialOption.CONTACT_DISTANCE,
+                repr(self.replanning_parameters.contact_trigger_distance),
+            ]
         if self.retract_target is not None:
             arguments += [TrialOption.RETRACT_TO, self.retract_target]
         if self.elbow_flip is not None:
@@ -400,6 +440,10 @@ class CableDemoTrial:
             ]
             if not self.elbow_flip.retraces:
                 arguments.append(TrialOption.NO_RETRACE)
+        if self.shoulder_pan_turn is not None:
+            arguments.append(TrialOption.SHOULDER_PAN_TURN)
+            if self.shoulder_pan_turn.avoids_collisions:
+                arguments.append(TrialOption.TURN_WITH_COLLISION_AVOIDANCE)
         if self.replanning_parameters.stall_watched_joints is not None:
             arguments += [
                 TrialOption.STALL_WAITS_FOR_JOINTS,
@@ -622,38 +666,75 @@ class CableDemoTrial:
     ) -> list[ReplanningTransformation]:
         """
         :return: The transformation replanning around the illegal joint states, or on
-            stagnation by OMPL or an elbow flip, if the trial replans at all.
+            stagnation, and on contact if asked, by OMPL, an elbow flip or a shoulder
+            pan turn, if the trial replans at all.
         """
         replanning_log = ReplanningLog(
             path=self.files.replanning, trial=self.number, motion_tracker=motion_tracker
         )
         if self.illegal_joint_states:
+            illegal_joint_states = IllegalJointStateDatabase.load_merged(
+                self.illegal_joint_states
+            )
             return [
-                IllegalJointStateReplanning(
-                    illegal_joint_states=IllegalJointStateDatabase.load_merged(
-                        self.illegal_joint_states
+                ComposedReplanning(
+                    parameters=self.replanning_parameters,
+                    replanning_log=replanning_log,
+                    triggers=[
+                        NearIllegalJointState(illegal_joint_states=illegal_joint_states)
+                    ],
+                    retreat=RetractToLastSafeJointState(avoids_collisions=True),
+                    recovery=PlannedPathRecovery(
+                        avoids_collisions=True,
+                        illegal_joint_states=illegal_joint_states,
                     ),
-                    parameters=self.replanning_parameters,
-                    replanning_log=replanning_log,
                 )
             ]
-        if self.replans_on_stagnation and self.elbow_flip is not None:
-            return [
-                ElbowFlipReplanning(
-                    parameters=self.replanning_parameters,
-                    replanning_log=replanning_log,
-                    settings=self.elbow_flip,
-                )
-            ]
-        if self.replans_on_stagnation:
-            return [
-                StagnationReplanning(
-                    parameters=self.replanning_parameters,
-                    replanning_log=replanning_log,
-                    retract_target=self.retract_target,
-                )
-            ]
-        return []
+        if not self.replans_on_stagnation:
+            return []
+        triggers: list[ReplanningTrigger] = [Stalling()]
+        if self.replans_on_contact:
+            triggers.append(NearContact())
+        return [
+            ComposedReplanning(
+                parameters=self.replanning_parameters,
+                replanning_log=replanning_log,
+                triggers=triggers,
+                retreat=self._retreat(),
+                recovery=self._recovery(),
+            )
+        ]
+
+    def _recovery(self) -> Recovery:
+        """
+        :return: How a motion replanned on stagnation is recovered.
+        """
+        if self.elbow_flip is not None:
+            return ElbowFlipRecovery(
+                avoids_collisions=False,
+                joint_limit_margin=self.elbow_flip.joint_limit_margin,
+            )
+        if self.shoulder_pan_turn is not None:
+            return ShoulderPanTurnRecovery(
+                avoids_collisions=self.shoulder_pan_turn.avoids_collisions
+            )
+        return PlannedPathRecovery(avoids_collisions=False)
+
+    def _retreat(self) -> Retreat | None:
+        """
+        :return: Where the arm of a motion replanned on stagnation retracts to before
+            it is recovered: its recent control cycles, with collision avoidance on,
+            before an elbow flip that retraces, :attr:`retract_target` otherwise.
+        """
+        if self.elbow_flip is not None:
+            return (
+                RetraceRecentControlCycles(avoids_collisions=True)
+                if self.elbow_flip.retraces
+                else None
+            )
+        if self.retract_target is None:
+            return None
+        return self.retract_target.retreat(parameters=self.replanning_parameters)
 
     def _start_video(self, world: World) -> MujocoVideoRecorder | None:
         """
@@ -738,6 +819,12 @@ class CableDemoExperiment:
     Whether the trials replan a motion that stops approaching its target.
     """
 
+    replans_on_contact: bool = False
+    """
+    Whether the trials also replan a motion replanned on stagnation once its arm nearly
+    touches a body it may not touch.
+    """
+
     retract_target: RetractTarget | None = None
     """
     Where an arm whose motion is replanned on stagnation retracts to first, or ``None``
@@ -748,6 +835,13 @@ class CableDemoExperiment:
     """
     How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
     to plan a path with OMPL instead.
+    """
+
+    shoulder_pan_turn: ShoulderPanTurnSettings | None = None
+    """
+    How a motion replanned on stagnation is recovered by turning the shoulder pan joint
+    half a turn, after retracting to :attr:`retract_target`, or ``None`` to plan a path
+    with OMPL instead; ignored with :attr:`elbow_flip`.
     """
 
     removes_duplicate_poses: bool = True
@@ -806,8 +900,10 @@ class CableDemoExperiment:
                 illegal_joint_states=self.illegal_joint_states,
                 collision_avoidance=self.collision_avoidance,
                 replans_on_stagnation=self.replans_on_stagnation,
+                replans_on_contact=self.replans_on_contact,
                 retract_target=self.retract_target,
                 elbow_flip=self.elbow_flip,
+                shoulder_pan_turn=self.shoulder_pan_turn,
                 replanning_parameters=self.replanning_parameters,
                 recording=TrialRecording(ticks_per_sample=self.ticks_per_sample),
             )

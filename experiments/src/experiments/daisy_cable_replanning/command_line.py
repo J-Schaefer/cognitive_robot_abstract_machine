@@ -1,3 +1,7 @@
+"""
+The command line of the DAiSy cable replanning experiment.
+"""
+
 from __future__ import annotations
 
 import sys
@@ -11,9 +15,12 @@ from experiments.daisy_cable_replanning.joint_state_metrics import (
     SeriesJointStateMetrics,
 )
 from experiments.daisy_cable_replanning.replanning import (
-    StallWatchedJoints,
     ReplanningParameters,
-    RetractTarget,
+    StallWatchedJoints,
+)
+from experiments.daisy_cable_replanning.replanning_strategies import RetractTarget
+from experiments.daisy_cable_replanning.shoulder_pan_turn import (
+    ShoulderPanTurnSettings,
 )
 from experiments.daisy_cable_replanning.summary import (
     ExperimentOutcome,
@@ -27,9 +34,9 @@ from experiments.daisy_cable_replanning.trials import (
     TrialOption,
     TrialRecording,
 )
+from experiments.daisy_cable_replanning.video import ReplanningVideo
 from experiments.trial_review.database import DatabaseFileName
 from experiments.trial_review.world_view import restart_with_egl_rendering
-from experiments.daisy_cable_replanning.video import ReplanningVideo
 
 # %% command line
 
@@ -49,8 +56,10 @@ def run_from_command_line() -> None:
                 illegal_joint_states=arguments.illegal_joint_states,
                 collision_avoidance=arguments.collision_avoidance,
                 replans_on_stagnation=arguments.replans_on_stagnation,
+                replans_on_contact=arguments.replans_on_contact,
                 retract_target=arguments.retract_target,
                 elbow_flip=_elbow_flip(arguments),
+                shoulder_pan_turn=_shoulder_pan_turn(arguments),
                 replanning_parameters=_replanning_parameters(arguments),
                 removes_duplicate_poses=arguments.removes_duplicate_poses,
                 duplicate_tolerance=arguments.duplicate_tolerance,
@@ -112,8 +121,10 @@ def _video(arguments: Namespace) -> ReplanningVideo:
         illegal_joint_states=arguments.illegal_joint_states,
         collision_avoidance=arguments.collision_avoidance,
         replans_on_stagnation=arguments.replans_on_stagnation,
+        replans_on_contact=arguments.replans_on_contact,
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
+        shoulder_pan_turn=_shoulder_pan_turn(arguments),
         replanning_parameters=_replanning_parameters(arguments),
     )
 
@@ -130,8 +141,10 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         video=arguments.video,
         collision_avoidance=arguments.collision_avoidance,
         replans_on_stagnation=arguments.replans_on_stagnation,
+        replans_on_contact=arguments.replans_on_contact,
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
+        shoulder_pan_turn=_shoulder_pan_turn(arguments),
         replanning_parameters=_replanning_parameters(arguments),
         recording=(
             TrialRecording(ticks_per_sample=arguments.ticks_per_sample)
@@ -148,6 +161,7 @@ def _replanning_parameters(arguments: Namespace) -> ReplanningParameters:
     return ReplanningParameters(
         stall_watched_joints=arguments.stall_watched_joints,
         joint_standstill_velocity=arguments.joint_standstill_velocity,
+        contact_trigger_distance=arguments.contact_trigger_distance,
     )
 
 
@@ -160,6 +174,18 @@ def _elbow_flip(arguments: Namespace) -> ElbowFlipSettings | None:
         return None
     return ElbowFlipSettings(
         retraces=arguments.retraces, joint_limit_margin=arguments.joint_limit_margin
+    )
+
+
+def _shoulder_pan_turn(arguments: Namespace) -> ShoulderPanTurnSettings | None:
+    """
+    :return: How the arguments recover a stuck motion by turning the shoulder pan joint,
+        or ``None`` if they do not.
+    """
+    if not arguments.turns_shoulder_pan:
+        return None
+    return ShoulderPanTurnSettings(
+        avoids_collisions=arguments.turns_with_collision_avoidance
     )
 
 
@@ -216,6 +242,10 @@ def _parser() -> ArgumentParser:
         flips_elbow=False,
         stall_watched_joints=None,
         joint_standstill_velocity=ReplanningParameters.joint_standstill_velocity,
+        replans_on_contact=False,
+        contact_trigger_distance=ReplanningParameters.contact_trigger_distance,
+        turns_shoulder_pan=False,
+        turns_with_collision_avoidance=False,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
     trigger.add_argument(
@@ -372,5 +402,37 @@ def _parser() -> ArgumentParser:
             help="distance in radians the joints an elbow flip moves keep from their "
             f"limits (default: {ElbowFlipSettings.joint_limit_margin:.4f}); use with "
             f"{TrialOption.ELBOW_FLIP}",
+        )
+        command.add_argument(
+            TrialOption.ON_CONTACT,
+            dest="replans_on_contact",
+            action="store_true",
+            help="also replan motions whose arm comes closer than "
+            f"{TrialOption.CONTACT_DISTANCE} to a body it may not touch; use with "
+            f"{TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.CONTACT_DISTANCE,
+            dest="contact_trigger_distance",
+            type=float,
+            default=ReplanningParameters.contact_trigger_distance,
+            help="distance in metres below which an arm counts as running into a "
+            f"collision (default: {ReplanningParameters.contact_trigger_distance}); "
+            f"use with {TrialOption.ON_CONTACT}",
+        )
+        command.add_argument(
+            TrialOption.SHOULDER_PAN_TURN,
+            dest="turns_shoulder_pan",
+            action="store_true",
+            help="recover a stuck arm by turning its shoulder pan joint half a turn "
+            "towards the limit further away, after retracting to "
+            f"{TrialOption.RETRACT_TO}; use with {TrialOption.ON_STAGNATION}",
+        )
+        command.add_argument(
+            TrialOption.TURN_WITH_COLLISION_AVOIDANCE,
+            dest="turns_with_collision_avoidance",
+            action="store_true",
+            help="turn with Giskard's collision avoidance on instead of along a turn "
+            f"checked to be free of collisions; use with {TrialOption.SHOULDER_PAN_TURN}",
         )
     return parser

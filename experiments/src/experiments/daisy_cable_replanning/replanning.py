@@ -1,10 +1,13 @@
+"""
+The planner, monitors and plan transformation base the replanning strategies are built from.
+"""
+
 from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
 from enum import StrEnum
 from itertools import pairwise
 from math import ceil, pi
@@ -16,17 +19,14 @@ from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.plan_transformation import (
     PlanRewriting,
     PlanTransformation,
-    RecoveryByInsertion,
     SequentialInsertion,
 )
 from cramph.composites import Parallel, Sequence, StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
-from cramph.failure_handling import HandledOnFailure
 from cramph.node import EndedByOwner, StatechartNode
 from experiments.daisy_cable_replanning.collisions import (
     ActiveMotionTracker,
     ArmCollisionPairs,
-    IllegalJointStateDatabase,
     MotionLabel,
 )
 from experiments.daisy_cable_replanning.exceptions import (
@@ -40,19 +40,14 @@ from experiments.daisy_cable_replanning.inverse_kinematics import (
 )
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.motion_statechart.monitors.joint_monitors import (
-    CloseToJointConfigurations,
     JointConfigurationSet,
-    RecentJointStates,
 )
-from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.collision_avoidance import (
     UpdateTemporaryCollisionRules,
 )
 from giskardpy.motion_statechart.tasks.joint_tasks import (
     JointWaypointPath,
-    RetraceRecentJointStates,
-    RetractToLastSafeJointConfiguration,
 )
 from krrood.adapters.json_serializer import to_json
 from krrood_spatial_math.spatial_types import Pose
@@ -60,7 +55,6 @@ from ompl import base as ompl_base
 from ompl import geometric as ompl_geometric
 from semantic_digital_twin.collision_checking.collision_detector import ClosestPoints
 from semantic_digital_twin.collision_checking.collision_matrix import (
-    CollisionCheck,
     CollisionMatrix,
 )
 from semantic_digital_twin.collision_checking.collision_rules import (
@@ -197,8 +191,15 @@ class ReplanningParameters:
 
     retraced_control_cycles: int = 200
     """
-    How many of its latest control cycles a stuck arm retraces, when it retracts to
-    :attr:`RetractTarget.RECENT_STEPS`.
+    How many of its latest control cycles a stuck arm retraces, when it retraces its
+    recent control cycles.
+    """
+
+    contact_trigger_distance: float = 0.001
+    """
+    Distance in metres between a body of an arm and a body it may not touch below which
+    the arm's motion counts as running into a collision, when contact triggers
+    replanning.
     """
 
     distinct_goal_distance: float = 0.05
@@ -711,32 +712,6 @@ class PlannedJointPathToPose(JointWaypointPath):
 # %% retracting
 
 
-class RetractTarget(StrEnum):
-    """
-    Where a stuck arm retracts to, along the path it came, before the path to the
-    motion's target is planned.
-    """
-
-    LAST_CLEAR_STATE = "last-clear-state"
-    """
-    The last joint state of the motion in which every pair of the arm's bodies kept its
-    Giskard buffer zone plus :attr:`ReplanningParameters.retract_clearance`, or the
-    motion's start if there was none.
-    """
-
-    MOTION_START = "motion-start"
-    """
-    The joint state the motion started at, where the previous motion reached its goal.
-    """
-
-    RECENT_STEPS = "recent-steps"
-    """
-    The joint state the motion held :attr:`ReplanningParameters.retraced_control_cycles`
-    control cycles ago, or its start if it ran shorter; the arm retraces every control
-    cycle in between with Giskard's collision avoidance of the arm off.
-    """
-
-
 @dataclass(eq=False, repr=False, kw_only=True)
 class PathSinceMotionStart(EndedByOwner, MotionStatechartNode):
     """
@@ -968,29 +943,12 @@ class ReplannedGoal(MovingArm):
     """
 
 
-@dataclass
-class MonitoredGoalWithRecovery:
-    """
-    A pose goal its monitor stops, and the steps run before it runs again.
-    """
-
-    monitored_goal: StoppedWhenTrue
-    """
-    The goal, stopped once the monitor fires.
-    """
-
-    recovery_steps: list[StatechartNode]
-    """
-    The steps run once the monitor stopped the goal, in the order they run.
-    """
-
-
-@dataclass
+@dataclass(kw_only=True)
 class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
     """
     Replaces the pose goals of an arm's tool frame that allow replanning and are steps of
-    a sequence by its subclass's :meth:`replacement_for`, which reaches the goal pose
-    along a planned joint path once the goal gets stuck.
+    a sequence by its subclass's :meth:`replacement_for`, which recovers the goal once it
+    gets stuck and reaches its pose all the same.
     """
 
     parameters: ReplanningParameters = field(kw_only=True)
@@ -1056,259 +1014,3 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
             copy
         )
         return copy
-
-    def _stopped_once_stalled(
-        self, *, monitored_node: StatechartNode, arm: Arm
-    ) -> StoppedWhenTrue:
-        """
-        :param arm: The arm the node moves.
-        :return: The node, stopped once it stops approaching its goal while, with
-            :attr:`ReplanningParameters.stall_watched_joints`, those joints of the arm
-            stand still.
-        """
-        return StoppedWhenTrue(
-            monitor=Stalled(
-                name="no longer progressing",
-                monitored_node=monitored_node,
-                timeout=timedelta(seconds=self.parameters.stagnation_timeout),
-                moving_degrees_of_freedom=(
-                    []
-                    if self.parameters.stall_watched_joints is None
-                    else [
-                        connection.dof
-                        for connection in self.parameters.stall_watched_joints.watched_connections(
-                            arm=arm
-                        )
-                    ]
-                ),
-                standstill_velocity=self.parameters.joint_standstill_velocity,
-            ),
-            monitored_node=monitored_node,
-        )
-
-    def _stopped_once_stalled_remembering_its_path(
-        self, *, goal: CartesianPose, path_monitor: StatechartNode, arm: Arm
-    ) -> StoppedWhenTrue:
-        """
-        :param path_monitor: The monitor remembering the joint states the goal passes.
-        :param arm: The arm the goal moves.
-        :return: The goal running next to the monitor, stopped once it stops
-            approaching its pose.
-        """
-        return self._stopped_once_stalled(
-            monitored_node=Parallel(
-                name=f"{goal.name} remembering its path",
-                nodes=[goal, path_monitor],
-                minimum_success=1,
-            ),
-            arm=arm,
-        )
-
-
-@dataclass
-class InsertedRecoveryReplanning(ReplanningTransformation, ABC):
-    """
-    Puts each goal under failure handling that, once its subclass's monitor stopped the
-    goal, inserts the steps recovering it before the goal and runs the goal again.
-
-    .. warning:: The recovery changes the statechart while it runs, so it only works in a
-        statechart ticked in this process.
-    """
-
-    def replacement_for(self, replanned: ReplannedGoal) -> HandledOnFailure:
-        monitored = self.monitored_goal_with_recovery(replanned)
-        return HandledOnFailure(
-            name=replanned.goal.name,
-            handled_node=monitored.monitored_goal,
-            failure_handling_strategy=RecoveryByInsertion(
-                maximum_attempts=1,
-                transformation=RecoveryBeforeStuckMotion(
-                    steps=monitored.recovery_steps
-                ),
-            ),
-        )
-
-    @abstractmethod
-    def monitored_goal_with_recovery(
-        self, replanned: ReplannedGoal
-    ) -> MonitoredGoalWithRecovery:
-        """
-        :param replanned: The pose goal to replace.
-        :return: The goal, stopped once this transformation's monitor fires, with the
-            steps recovering it.
-        """
-
-    def _planned_path(
-        self,
-        replanned: ReplannedGoal,
-        illegal_configurations: JointConfigurationSet,
-    ) -> PlannedJointPathToPose:
-        """
-        :param illegal_configurations: The joint configurations the path keeps clear
-            of.
-        :return: The path of the arm to the goal pose, planned once it starts.
-        """
-        return PlannedJointPathToPose(
-            name="planned joint path",
-            connections=replanned.arm.active_connections,
-            planner=replanned.path_planner(self.parameters, illegal_configurations),
-            goal_sampler=replanned.goal_sampler(self.parameters),
-            goal_pose=replanned.goal.goal_pose,
-            replanning_log=self.replanning_log,
-        )
-
-
-@dataclass
-class IllegalJointStateReplanning(InsertedRecoveryReplanning):
-    """
-    Stops the pose goals of the actions illegal joint states were recorded in as soon as
-    the arms come close to one, retracts to the last safe joint state and plans a path
-    to the goal pose around the illegal joint states.
-    """
-
-    illegal_joint_states: IllegalJointStateDatabase = field(kw_only=True)
-    """
-    The joint states to stay away from.
-    """
-
-    def is_applicable(self, plan_node: CartesianPose) -> bool:
-        return super().is_applicable(plan_node) and type(
-            plan_node.parent_node
-        ).__name__ in {
-            state.motion.action
-            for state in self.illegal_joint_states.illegal_joint_states
-        }
-
-    def monitored_goal_with_recovery(
-        self, replanned: ReplannedGoal
-    ) -> MonitoredGoalWithRecovery:
-        illegal_configurations = self.illegal_joint_states.joint_configurations(
-            replanned.world
-        )
-        monitor = CloseToJointConfigurations(
-            name="close to illegal joint state",
-            configurations=illegal_configurations,
-            threshold=self.parameters.trigger_distance,
-            safe_distance=self.parameters.safe_distance,
-        )
-        return MonitoredGoalWithRecovery(
-            monitored_goal=StoppedWhenTrue(
-                monitor=monitor, monitored_node=replanned.goal
-            ),
-            recovery_steps=[
-                RetractToLastSafeJointConfiguration(
-                    name="retract to last safe joint state", monitor=monitor
-                ),
-                self._planned_path(replanned, illegal_configurations),
-            ],
-        )
-
-
-@dataclass
-class StagnationReplanning(InsertedRecoveryReplanning):
-    """
-    Stops every pose goal once it stops approaching its pose short of reaching it, as it
-    does when collision avoidance holds the arm back, and plans a collision-free path to
-    the pose, from where the arm got stuck or after retracting it to
-    :attr:`retract_target`.
-    """
-
-    retract_target: RetractTarget | None = field(default=None, kw_only=True)
-    """
-    Where a stuck arm retracts to before the path is planned, or ``None`` to plan from
-    where it got stuck.
-    """
-
-    def monitored_goal_with_recovery(
-        self, replanned: ReplannedGoal
-    ) -> MonitoredGoalWithRecovery:
-        path = self._planned_path(
-            replanned,
-            IllegalJointStateDatabase.for_daisy_arms().joint_configurations(
-                replanned.world
-            ),
-        )
-        planned_path = replanned.without_collision_avoidance(path)
-        goal = replanned.goal
-        if self.retract_target is None:
-            return MonitoredGoalWithRecovery(
-                monitored_goal=self._stopped_once_stalled(
-                    monitored_node=goal, arm=replanned.arm
-                ),
-                recovery_steps=[planned_path],
-            )
-        retract = self._retract(replanned, path.planner)
-        return MonitoredGoalWithRecovery(
-            monitored_goal=self._stopped_once_stalled_remembering_its_path(
-                goal=goal, path_monitor=retract.monitor, arm=replanned.arm
-            ),
-            recovery_steps=[
-                (
-                    replanned.without_collision_avoidance(retract)
-                    if self.retract_target is RetractTarget.RECENT_STEPS
-                    else retract
-                ),
-                planned_path,
-            ],
-        )
-
-    def _retract(
-        self, replanned: ReplannedGoal, planner: JointSpacePlanner
-    ) -> RetractAlongRememberedPath | RetraceRecentJointStates:
-        """
-        :param planner: The planner of the path planned after retracting, whose body
-            pairs decide whether a joint state is clear.
-        :return: The node moving the arm back to :attr:`retract_target`, whose monitor
-            remembers the way back while the goal runs.
-        """
-        name = f"retract to {self.retract_target}"
-        connections = replanned.arm.active_connections
-        match self.retract_target:
-            case RetractTarget.RECENT_STEPS:
-                return RetraceRecentJointStates(
-                    name=name,
-                    monitor=RecentJointStates(
-                        name="recent joint states",
-                        connections=connections,
-                        control_cycles=self.parameters.retraced_control_cycles,
-                    ),
-                )
-            case RetractTarget.MOTION_START:
-                return RetractAlongRememberedPath(
-                    name=name,
-                    monitor=PathSinceMotionStart(
-                        name="path since motion start",
-                        connections=connections,
-                        waypoint_spacing=self.parameters.waypoint_spacing,
-                    ),
-                )
-            case RetractTarget.LAST_CLEAR_STATE:
-                return RetractAlongRememberedPath(
-                    name=name,
-                    monitor=PathSinceLastClearJointState(
-                        name="path since last clear joint state",
-                        connections=connections,
-                        waypoint_spacing=self.parameters.waypoint_spacing,
-                        clearances=self._retract_clearances(replanned, planner),
-                    ),
-                )
-
-    def _retract_clearances(
-        self, replanned: ReplannedGoal, planner: JointSpacePlanner
-    ) -> CollisionMatrix:
-        """
-        :return: The pairs of bodies the planner checks the path against, each with its
-            Giskard buffer zone plus :attr:`ReplanningParameters.retract_clearance`.
-        """
-        manager = replanned.world.collision_manager
-        return CollisionMatrix(
-            {
-                CollisionCheck(
-                    check.body_a,
-                    check.body_b,
-                    manager.get_buffer_zone_distance(check.body_a, check.body_b)
-                    + self.parameters.retract_clearance,
-                )
-                for check in planner.collision_matrix().collision_checks
-            }
-        )

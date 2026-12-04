@@ -160,29 +160,71 @@ class IncompatibleJointNames(DataclassException):
         return "Choose a kept database recorded for the same robot."
 
 
-# %% elbow flip
+# %% straight joint paths
 
 
 @dataclass
 class BothHandsHoldTheCable(DataclassException):
     """
-    Raised when an arm is to flip its elbow while both grippers hold the cable, which
-    the flip would drag along with the arm's tool.
+    Raised when an arm is to swing along a straight joint path while both grippers hold
+    the cable, which the swing would drag along with the arm's tool.
     """
 
     arm: str
     """
-    Name of the arm whose elbow was to be flipped.
+    Name of the arm that was to swing.
     """
 
     def error_message(self) -> str:
-        return f"{self.arm} may not flip its elbow while both hands hold the cable."
+        return f"{self.arm} may not swing while both hands hold the cable."
 
     def suggest_correction(self) -> str:
         return (
             "Forbid replanning for motions with both hands on the cable, or recover "
             "them in another way."
         )
+
+
+@dataclass(kw_only=True)
+class NoCollisionFreeStraightJointPath(DataclassException):
+    """
+    Raised when the straight joint path to every goal configuration of a recovery brings
+    two bodies closer than allowed.
+    """
+
+    recovery: str
+    """
+    Name of the recovery whose path collides.
+    """
+
+    start: list[float]
+    """
+    Positions of the arm's joints the path starts at.
+    """
+
+    collisions: list[RejectedGoalConfiguration]
+    """
+    Per goal configuration, the first colliding state on the way to it.
+    """
+
+    def error_message(self) -> str:
+        reasons = "\n".join(
+            f"  goal {index}: {collision.reason(clearance=0.0)}"
+            for index, collision in enumerate(self.collisions)
+        )
+        return (
+            f"The straight path of {self.recovery} from {self.start} to each of its "
+            f"{len(self.collisions)} goal configurations collides:\n{reasons}"
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Retrace further first, move with collision avoidance instead, or recover "
+            "the motion in another way."
+        )
+
+
+# %% elbow flip
 
 
 @dataclass
@@ -212,32 +254,72 @@ class NoElbowFlipWithinJointLimits(DataclassException):
         return "Lower the joint limit margin, or recover the motion in another way."
 
 
-@dataclass
-class NoCollisionFreeElbowFlip(DataclassException):
+# %% shoulder pan turn
+
+
+@dataclass(kw_only=True)
+class NoShoulderPanTurnWithinJointLimits(DataclassException):
     """
-    Raised when the straight joint path to every configuration with the elbow on the
-    other side brings two bodies closer than allowed.
+    Raised when turning the shoulder pan joint by the turn angle towards the side with
+    more room would still pass one of its position limits.
     """
 
-    start: list[float]
+    position: float
     """
-    Positions of the arm's joints the flip starts at.
+    Position of the shoulder pan joint in radians before the turn.
     """
 
-    collisions: list[RejectedGoalConfiguration]
+    turn_angle: float
     """
-    Per flipped configuration, the first colliding state on the way to it.
+    The angle in radians the joint was to turn.
     """
 
     def error_message(self) -> str:
-        reasons = "\n".join(
-            f"  flip {index}: {collision.reason(clearance=0.0)}"
-            for index, collision in enumerate(self.collisions)
-        )
         return (
-            f"The path from {self.start} to each of the {len(self.collisions)} elbow "
-            f"flips collides:\n{reasons}"
+            f"Turning the shoulder pan joint from {self.position:.3f} rad by "
+            f"{self.turn_angle:.3f} rad passes a joint limit in either direction."
         )
 
     def suggest_correction(self) -> str:
-        return "Retrace further before flipping, or recover the motion in another way."
+        return "Turn by a smaller angle, or recover the motion in another way."
+
+
+# %% replanning strategies
+
+
+@dataclass(kw_only=True)
+class ReplanningWithoutTrigger(DataclassException):
+    """
+    Raised when a replanning strategy is composed without a trigger, so it would never
+    stop the goals it replaces.
+    """
+
+    def error_message(self) -> str:
+        return "A replanning strategy needs at least one trigger."
+
+    def suggest_correction(self) -> str:
+        return "Give the strategy a trigger, such as stalling or near contact."
+
+
+@dataclass(kw_only=True)
+class RetreatWithoutItsTrigger(DataclassException):
+    """
+    Raised when a retreat that reads a trigger's monitor is composed without that
+    trigger.
+    """
+
+    retreat: str
+    """
+    Name of the type of the retreat.
+    """
+
+    trigger: str
+    """
+    Name of the type of the trigger whose monitor the retreat reads.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.retreat} needs the trigger {self.trigger} in the same strategy."
+
+    def suggest_correction(self) -> str:
+        return f"Add {self.trigger} to the triggers, or choose another retreat."

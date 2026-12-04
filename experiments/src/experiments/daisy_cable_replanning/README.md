@@ -23,13 +23,16 @@ runs into are added to the database for the next round.
 | `cable_demo.py` | `DemoScript`, which imports `demo.py` as a module, so its workcell and plans are used as they are |
 | `trials.py` | `CableDemoTrial`, one run of the demo in its own process; `CableDemoExperiment`, many runs; `TrialNoise` |
 | `collisions.py` | recording: `ArmCollisionRecorder`, `IllegalJointState`, `IllegalJointStateDatabase`, `MotionLabel`, `ActiveMotionTracker` (an executor extension naming the running motion) |
-| `replanning.py` | replanning: `ReplanningTransformation`, `IllegalJointStateReplanning`, `StagnationReplanning`, `RecoveryBeforeStuckMotion`, `PlannedJointPathToPose`, `PathSinceMotionStart`, `PathSinceLastClearJointState`, `RetractAlongRememberedPath`, `JointSpacePlanner`, `GoalConfigurationSampler`, `ReplanningParameters` |
+| `replanning_strategies.py` | the library of replanning parts: triggers (`Stalling`, `NearContact`, `NearIllegalJointState`), retreats (`RetractToLastSafeJointState`, `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState`, named by `RetractTarget`), recoveries (`PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery`), and `ComposedReplanning`, the plan transformation combining them (see *Composing a replanning strategy*) |
+| `replanning.py` | replanning: `ReplanningTransformation`, `RecoveryBeforeStuckMotion`, `PlannedJointPathToPose`, `PathSinceMotionStart`, `PathSinceLastClearJointState`, `RetractAlongRememberedPath`, `JointSpacePlanner`, `GoalConfigurationSampler`, `ReplanningParameters` |
 | `inverse_kinematics.py` | `InverseKinematicsSolver`, the QP-based inverse kinematics `GoalConfigurationSampler` uses (moved here from semantic_digital_twin, which no longer has it; needs `daqp`) |
 | `summary.py` | `ExperimentOutcome` and `ReplanningComparison`, the numbers reported below |
 | `joint_state_metrics.py` | `SeriesJointStateMetrics`, the joint state counts of a series (`joint-states` command) |
 | `curation.py` | `IllegalJointStateCuration`, choosing recorded states to keep; `KeptDatabase`, the permanent files |
 | `joint_state_browser.py`, `robot_snapshot.py` | the window for choosing states to keep, and the rendering of the robot in it |
-| `elbow_flip.py` | `ElbowFlipReplanning`, `ElbowFlipPath`, `ElbowFlip`, `ElbowFlipSettings`: recovering a stuck motion by flipping the elbow |
+| `straight_joint_paths.py` | `StraightJointPath`, a recovery moving the arm in a straight joint line, checked for collisions or not |
+| `elbow_flip.py` | `ElbowFlipPath`, `ElbowFlip`, `ElbowFlipSettings`: recovering a stuck motion by flipping the elbow |
+| `shoulder_pan_turn.py` | `ShoulderPanTurnPath`, `ShoulderPanTurnSettings`: recovering a stuck motion by turning the shoulder pan joint half a turn |
 | `stuck_motion_replanning.py`, `stuck_motion_demo.py` | `StuckMotionReplanning`, `JointPathToPose` and `JointPathPlanning`, planning stuck motions in this process so the statechart can run on the real robot; the demo running the cable demo once that way |
 | `command_line.py`, `__main__.py` | the command line: `record`, `replan`, `summarize`, `joint-states`, `video`, `browse`, `trial` |
 | `run_series.sh` | one complete series, as run for the results below |
@@ -52,7 +55,9 @@ The generic pieces live in giskardpy and cramph:
 ## How a replanned motion runs
 
 `ReplanningTransformation` is a coraplex plan transformation of `CartesianPose` goals.
-`IllegalJointStateReplanning` replaces every pose goal of an arm's tool frame that
+`ComposedReplanning` with the trigger `NearIllegalJointState`, the retreat
+`RetractToLastSafeJointState` and the recovery `PlannedPathRecovery` (what
+`--illegal-joint-states` builds) replaces every pose goal of an arm's tool frame that
 allows replanning and is a step of a sequence, in the actions that illegal joint states
 were recorded in (`CableGraspAction`, `CableRegraspAction`, `CableRehangAction`), with:
 
@@ -150,6 +155,10 @@ $E trial --number 0 --seed 117 --directory $D/retract \
 $E trial --number 0 --seed 117 --directory $D/flip \
     --collision-avoidance --on-stagnation --elbow-flip [--no-retrace] \
     [--joint-limit-margin 0.7853981633974483]
+# stuck or nearly colliding motions retrace their trajectory and turn the shoulder pan
+$E trial --number 0 --seed 117 --directory $D/pan_turn \
+    --collision-avoidance --on-stagnation --on-contact --retract-to whole-motion \
+    --shoulder-pan-turn [--turn-with-collision-avoidance] [--contact-distance 0.001]
 ```
 
 - `--video <file>.mp4` records the trial with MuJoCo. The file is written even when
@@ -297,6 +306,7 @@ Every trial starts with both arms parked.
 | `retraced_control_cycles` | 200 | with `--retract-to recent-steps`: how many of its latest control cycles a stuck arm retraces |
 | `stall_watched_joints` | none | `--stall-waits-for-joints [arm\|elbow-and-wrist]`: a motion counts as stuck only while these joints of its arm stand still: every joint (`arm`, the default when the option is given) or the elbow and the three wrist joints |
 | `joint_standstill_velocity` | 0.01 rad/s | `--joint-standstill-velocity`: average speed over the last second at or below which a joint stands still, so a joint reversing fast without getting anywhere stands still too |
+| `contact_trigger_distance` | 1 mm | `--contact-distance`: with `--on-contact`, an arm body closer than this to a body it may not touch (the planner's pairs, the cable left out) stops the motion, before Giskard reports the collision as violated at 0 mm |
 | `goal_sampling_seed` | 0 | seed of the seeds |
 | `distinct_goal_distance` | 0.05 rad | goal configurations closer than this count as one |
 
@@ -431,7 +441,8 @@ A second trigger needs no database at all:
    from where the arm got stuck.
 3. Giskard follows that path, and the original plan continues with the next motion.
 
-`StagnationReplanning` gives every pose goal that allows replanning this chart:
+`ComposedReplanning` with the trigger `Stalling` and the recovery `PlannedPathRecovery`
+(what `--on-stagnation` builds) gives every pose goal that allows replanning this chart:
 
 ```
 HandledOnFailure
@@ -466,13 +477,15 @@ $E video --output $S/video --collision-avoidance --on-stagnation \
 ### Retracting before replanning (`--retract-to`)
 
 With `--retract-to <target>`, a stuck arm first moves back along the path it came, and
-OMPL plans from where the retract ends. `RetractTarget` names the three targets:
+OMPL, or the shoulder pan turn, recovers from where the retract ends. `RetractTarget`
+names the targets and builds their retreats:
 
 | `--retract-to` | the arm retracts to | remembered by |
 |---|---|---|
 | `last-clear-state` | the last joint state of the motion in which every pair of the arm's bodies kept its Giskard buffer zone plus `retract_clearance`, or the motion's start if there was none | `PathSinceLastClearJointState` |
 | `motion-start` | the joint state the motion started at, where the previous motion reached its goal | `PathSinceMotionStart` |
 | `recent-steps` | the joint state the motion held `retraced_control_cycles` control cycles ago, or its start if it ran shorter | `RecentJointStates` (giskardpy) |
+| `whole-motion` | the joint state the motion started at, through the joint state of every control cycle, with the avoidance of the arm off | `PathSinceMotionStart` with `waypoint_spacing` 0 |
 
 The first two remember the joint states the arm passed, at most `waypoint_spacing`
 apart, and `RetractAlongRememberedPath` follows them backwards with Giskard's collision
@@ -522,7 +535,7 @@ the pose it had before the flip, and the pose goal runs again from there.
   arm's collision avoidance off. The tool leaves its pose during the flip: the arm
   passes through the stretched elbow.
 - The trial fails if no candidate keeps the margin (`NoElbowFlipWithinJointLimits`) or
-  every line collides (`NoCollisionFreeElbowFlip`), or if both grippers are closed
+  every line collides (`NoCollisionFreeStraightJointPath`), or if both grippers are closed
   (`BothHandsHoldTheCable`). One closed gripper is allowed.
 - By default, the arm first retraces its last `retraced_control_cycles` control cycles
   with `RetraceRecentJointStates`, with Giskard's collision avoidance on, as the
@@ -542,9 +555,68 @@ HandledOnFailure
 Series 12 (`series_12_elbow_flip/run.sh`, seeds 0 to 199) compares the flip with OMPL
 and with a fresh baseline.
 
+### Turning the shoulder pan joint (`--shoulder-pan-turn`, `--on-contact`)
+
+With `--shoulder-pan-turn` (`shoulder_pan_turn.py`), a stuck arm turns its shoulder pan
+joint by π towards the limit further away, which for DAiSy's ±2π limits is towards and
+across 0, with every other joint held. The pose goal then runs again from there.
+
+- `--on-contact` adds the trigger `NearContact` next to `Stalling`: the motion also
+  stops once one of its arm's bodies comes closer than `contact_trigger_distance` to a
+  body it may not touch. That is before Giskard cancels the stage for the violation at
+  0 mm.
+- `--retract-to whole-motion` retraces the exact trajectory first: the joint state of
+  every control cycle since the motion started, with the avoidance of the arm off.
+- By default, `ShoulderPanTurnPath` checks the turn for collisions like the elbow flip
+  does, and follows it with the avoidance of the arm off. It fails with
+  `NoCollisionFreeStraightJointPath` if the turn collides. With
+  `--turn-with-collision-avoidance`, it turns unchecked with Giskard's collision
+  avoidance on.
+- The trial fails if the turn would pass the limit (`NoShoulderPanTurnWithinJointLimits`)
+  or both grippers are closed (`BothHandsHoldTheCable`).
+
+```
+HandledOnFailure
+├── handled:  StoppedWhenTrue (ArmNearContact)
+│             └── StoppedWhenTrue (Stalled)
+│                 └── Parallel: the pose goal, next to PathSinceMotionStart
+└── strategy: RecoveryByInsertion, inserting before the goal
+              Sequence
+              ├── RetractAlongRememberedPath   (avoidance of the arm off)
+              └── ShoulderPanTurnPath          (avoidance of the arm off, or on)
+```
+
+Series 18 (`series_18_shoulder_pan_turn/run.sh`) runs both turns and a fresh baseline.
+
+### Composing a replanning strategy (`replanning_strategies.py`)
+
+Every replanning above is one `ComposedReplanning` with interchangeable parts. Its
+`triggers` (at least one) stop a goal, its optional `retreat` moves the arm back, and its
+`recovery` moves it somewhere the goal runs again from. Each retreat and recovery says
+with `avoids_collisions` whether Giskard's collision avoidance stays on for the arm. A
+new strategy is a new combination, passed to `PlanRewriting` like any transformation:
+
+```python
+ComposedReplanning(
+    parameters=ReplanningParameters(),
+    replanning_log=replanning_log,
+    triggers=[Stalling(), NearContact()],
+    retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
+    recovery=ShoulderPanTurnRecovery(avoids_collisions=False),
+)
+```
+
+| part | options |
+|---|---|
+| trigger | `Stalling`, `NearContact`, `NearIllegalJointState` |
+| retreat | `RetractToLastSafeJointState` (needs `NearIllegalJointState`), `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState` |
+| recovery | `PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery` |
+
+`CableDemoTrial` builds the strategy from the command line options.
+
 ### Running it once, also on the real robot (`stuck_motion_demo.py`)
 
-`StagnationReplanning` changes the statechart while it runs, which only works in a
+`ComposedReplanning` changes the statechart while it runs, which only works in a
 statechart ticked in this process. A plan for the real robot is sent to Giskard as one
 statechart, so `StuckMotionReplanning` (`stuck_motion_replanning.py`) plans in this
 process instead. Every pose goal that allows replanning becomes:

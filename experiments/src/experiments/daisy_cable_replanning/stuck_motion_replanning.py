@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 
 from coraplex.plans.context_extensions import RobotAccess
 from cramph.composites import (
-    CompositeNodeChoosingItsChild,
     ChildChooser,
+    CompositeNodeChoosingItsChild,
+    StoppedWhenTrue,
     TryInOrder,
 )
 from cramph.node import StatechartNode
@@ -23,6 +24,7 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplanningParameters,
     ReplanningTransformation,
 )
+from experiments.daisy_cable_replanning.replanning_strategies import Stalling
 from giskardpy.motion_statechart.tasks.joint_tasks import FixedJointWaypointPath
 from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.world_description.world_entity import (
@@ -109,7 +111,12 @@ class StuckMotionReplanning(ReplanningTransformation):
         return TryInOrder(
             name=goal.name,
             nodes=[
-                self._stopped_once_stalled(monitored_node=goal, arm=replanned.arm),
+                StoppedWhenTrue(
+                    monitor=Stalling().monitor(
+                        replanned=replanned, parameters=self.parameters
+                    ),
+                    monitored_node=goal,
+                ),
                 JointPathToPose(
                     name="planned joint path to the goal pose",
                     tip_link=goal.tip_link,

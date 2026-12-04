@@ -1,0 +1,387 @@
+"""
+Composing replanning strategies from triggers, retreats and recoveries, and recovering a
+stuck motion by turning the shoulder pan joint.
+"""
+
+from __future__ import annotations
+
+from math import pi
+from pathlib import Path
+
+import numpy as np
+import pytest
+from coraplex.plans.context_extensions import RobotAccess
+from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
+from coraplex.plans.plan_transformation import PlanRewriting
+from cramph.composites import Parallel, Sequence, StoppedWhenTrue
+from cramph.context import StatechartContext
+from cramph.data_types import ObservationStateValue
+from cramph.statechart import Statechart
+from experiments.daisy_cable_replanning.collisions import (
+    ActiveMotionTracker,
+    ArmCollisionPairs,
+)
+from experiments.daisy_cable_replanning.command_line import (
+    _parser,
+    _replanning_parameters,
+    _shoulder_pan_turn,
+)
+from experiments.daisy_cable_replanning.exceptions import (
+    NoShoulderPanTurnWithinJointLimits,
+    ReplanningWithoutTrigger,
+    RetreatWithoutItsTrigger,
+)
+from experiments.daisy_cable_replanning.replanning import (
+    MovingArm,
+    PathSinceMotionStart,
+    ProbedJointState,
+    ReplannedGoal,
+    ReplanningLog,
+    ReplanningParameters,
+)
+from experiments.daisy_cable_replanning.replanning_strategies import (
+    ArmNearContact,
+    ComposedReplanning,
+    NearContact,
+    PlannedPathRecovery,
+    RetractTarget,
+    RetractToLastSafeJointState,
+    ShoulderPanTurnRecovery,
+    Stalling,
+)
+from experiments.daisy_cable_replanning.shoulder_pan_turn import (
+    ShoulderPanTurnPath,
+    ShoulderPanTurnSettings,
+)
+from experiments.daisy_cable_replanning.trials import (
+    CableDemoTrial,
+    Command,
+    TrialFiles,
+)
+from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
+from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from krrood_spatial_math.spatial_types import Pose
+from semantic_digital_twin.collision_checking.collision_matrix import (
+    CollisionCheck,
+    CollisionMatrix,
+)
+from semantic_digital_twin.robots.daisy import DAiSy
+from semantic_digital_twin.world import World
+
+pytestmark = pytest.mark.skipif(
+    not DAiSy.is_description_installed(), reason="DAiSy not installed"
+)
+
+# %% helpers
+
+
+def _robot(world: World) -> DAiSy:
+    """
+    :return: The DAiSy of the world.
+    """
+    return world.get_semantic_annotations_by_type(DAiSy)[0]
+
+
+def _log(tmp_path: Path) -> ReplanningLog:
+    """
+    :return: A replanning log in the temporary directory.
+    """
+    return ReplanningLog(
+        path=tmp_path / "log.jsonl", trial=0, motion_tracker=ActiveMotionTracker()
+    )
+
+
+def _turn_path(
+    world: World, tmp_path: Path, *, turn_angle: float = pi
+) -> ShoulderPanTurnPath:
+    """
+    :return: The shoulder pan turn of the right arm, unchecked for collisions, in a
+        statechart of its own.
+    """
+    robot = _robot(world)
+    path = ShoulderPanTurnPath(
+        name="shoulder pan turn",
+        connections=robot.right_arm.active_connections,
+        moving_arm=MovingArm(arm=robot.right_arm, robot=robot, world=world),
+        parameters=ReplanningParameters(),
+        replanning_log=_log(tmp_path),
+        checks_collisions=False,
+        turn_angle=turn_angle,
+    )
+    Statechart(context=StatechartContext(world=world)).add_node(node=path)
+    return path
+
+
+def _right_arm_goal(world: World) -> CartesianPose:
+    """
+    :return: A pose goal of the right arm's tool frame.
+    """
+    return CartesianPose(
+        tip_link=_robot(world).right_arm.end_effector.tool_frame,
+        goal_pose=Pose(reference_frame=world.root),
+    )
+
+
+def _prepared_plan(world: World, transformation: ComposedReplanning) -> Sequence:
+    """
+    :return: A plan of one pose goal of the right arm, rewritten by the transformation.
+    """
+    plan = Sequence(nodes=[_right_arm_goal(world)])
+    executor = KinematicallySimulatedPlanExecutor(
+        context=StatechartContext.with_extensions(
+            world=world,
+            extensions=[
+                RobotAccess(robot=_robot(world)),
+                PlanRewriting(transformations=[transformation]),
+            ],
+        )
+    )
+    statechart = Statechart(context=executor.context)
+    statechart.add_node(node=plan)
+    executor.prepare(statechart)
+    return plan
+
+
+# %% shoulder pan turn
+
+
+@pytest.mark.parametrize("pan", [1.2, -0.7])
+def test_turn_goes_half_a_turn_towards_zero_with_the_other_joints_held(
+    parked_daisy_world: World, tmp_path: Path, pan: float
+):
+    """
+    The turn crosses zero by pi, logged once, with the other joints held.
+    """
+    path = _turn_path(parked_daisy_world, tmp_path)
+    start = np.array([connection.position for connection in path.connections])
+    start[0] = pan
+    ProbedJointState(world=parked_daisy_world, connections=path.connections).write(
+        start
+    )
+    expected = start.copy()
+    expected[0] = pan - np.sign(pan) * pi
+
+    waypoints = path.plan_waypoints()
+
+    assert waypoints[0] == pytest.approx(start)
+    assert waypoints[-1] == pytest.approx(expected)
+    assert np.max(np.abs(np.diff(waypoints, axis=0))) <= (
+        path.parameters.waypoint_spacing + 1e-12
+    )
+    assert path.replanning_log.path.read_text().count("\n") == 1
+
+
+def test_turn_past_both_limits_is_refused(parked_daisy_world: World, tmp_path: Path):
+    """
+    A turn longer than the room on either side is refused.
+    """
+    limits = _robot(parked_daisy_world).right_arm.active_connections[0].dof.limits
+    path = _turn_path(
+        parked_daisy_world,
+        tmp_path,
+        turn_angle=limits.upper.position - limits.lower.position,
+    )
+
+    with pytest.raises(NoShoulderPanTurnWithinJointLimits):
+        path.plan_waypoints()
+
+
+# %% near contact
+
+
+def _near_contact_monitor(world: World, distance: float) -> ArmNearContact:
+    """
+    :return: A monitor of the right arm counting every checked pair closer than the
+        distance as in contact, in a statechart of its own.
+    """
+    robot = _robot(world)
+    pairs = ArmCollisionPairs(world=world, robot=robot)
+    monitor = ArmNearContact(
+        name="near contact",
+        connections=robot.right_arm.active_connections,
+        contact_pairs=CollisionMatrix(
+            {
+                CollisionCheck(check.body_a, check.body_b, distance)
+                for check in pairs.collision_matrix_of(
+                    robot.right_arm, distance
+                ).collision_checks
+            }
+        ),
+    )
+    Statechart(context=StatechartContext(world=world)).add_node(node=monitor)
+    return monitor
+
+
+@pytest.mark.parametrize(
+    "distance, observation",
+    [(0.0, ObservationStateValue.FALSE), (10.0, ObservationStateValue.TRUE)],
+)
+def test_near_contact_observes_whether_a_pair_is_closer_than_its_distance(
+    parked_daisy_world: World, distance: float, observation: ObservationStateValue
+):
+    """
+    The monitor observes True exactly while a pair is closer than its distance.
+    """
+    monitor = _near_contact_monitor(parked_daisy_world, distance)
+
+    assert monitor.on_tick() == observation
+
+
+def test_near_contact_trigger_checks_the_arm_pairs_at_the_trigger_distance(
+    parked_daisy_world: World,
+):
+    """
+    The trigger checks every pair of the arm at the contact trigger distance.
+    """
+    robot = _robot(parked_daisy_world)
+    parameters = ReplanningParameters(contact_trigger_distance=0.004)
+    replanned = ReplannedGoal(
+        goal=_right_arm_goal(parked_daisy_world),
+        arm=robot.right_arm,
+        robot=robot,
+        world=parked_daisy_world,
+    )
+
+    monitor = NearContact().monitor(replanned=replanned, parameters=parameters)
+
+    assert monitor.connections == robot.right_arm.active_connections
+    assert {check.distance for check in monitor.contact_pairs.collision_checks} == {
+        parameters.contact_trigger_distance
+    }
+
+
+# %% retracing the whole motion
+
+
+def test_retracing_the_whole_motion_remembers_every_control_cycle(
+    parked_daisy_world: World,
+):
+    """
+    The whole-motion retreat remembers every control cycle and turns avoidance off.
+    """
+    retreat = RetractTarget.WHOLE_MOTION.retreat(parameters=ReplanningParameters())
+    robot = _robot(parked_daisy_world)
+    tracker = PathSinceMotionStart(
+        name="path since motion start",
+        connections=robot.right_arm.active_connections,
+        waypoint_spacing=retreat.waypoint_spacing,
+    )
+    Statechart(context=StatechartContext(world=parked_daisy_world)).add_node(
+        node=tracker
+    )
+    tracker.on_start()
+
+    for _ in range(3):
+        tracker.on_tick()
+
+    assert len(tracker.passed_positions) == 4
+    assert not retreat.avoids_collisions
+
+
+# %% composed strategy
+
+
+@pytest.mark.parametrize("avoids_collisions", [True, False])
+def test_stalling_or_contact_retraces_the_motion_and_turns_the_shoulder_pan(
+    parked_daisy_world: World, tmp_path: Path, avoids_collisions: bool
+):
+    """
+    Both triggers stop the goal, which is recovered by a retrace and a turn.
+    """
+    parameters = ReplanningParameters()
+    plan = _prepared_plan(
+        parked_daisy_world,
+        ComposedReplanning(
+            parameters=parameters,
+            replanning_log=_log(tmp_path),
+            triggers=[Stalling(), NearContact()],
+            retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
+            recovery=ShoulderPanTurnRecovery(avoids_collisions=avoids_collisions),
+        ),
+    )
+
+    (handled,) = plan.nodes
+    stopped_on_contact = handled.handled_node
+    stopped_on_stall = stopped_on_contact.monitored_node
+    remembering = stopped_on_stall.monitored_node
+    retrace, turn = handled.failure_handling_strategy.transformation.steps
+    assert type(stopped_on_contact) is StoppedWhenTrue
+    assert type(stopped_on_contact.monitor) is ArmNearContact
+    assert type(stopped_on_stall.monitor) is Stalled
+    assert [type(node) for node in remembering.nodes] == [
+        CartesianPose,
+        PathSinceMotionStart,
+    ]
+    assert remembering.nodes[1].waypoint_spacing == 0.0
+    assert type(retrace) is Parallel
+    if avoids_collisions:
+        assert type(turn) is ShoulderPanTurnPath
+        assert not turn.checks_collisions
+    else:
+        (turn_path,) = [
+            node for node in turn.nodes if type(node) is ShoulderPanTurnPath
+        ]
+        assert turn_path.checks_collisions
+
+
+def test_a_strategy_without_trigger_is_refused(tmp_path: Path):
+    """
+    A strategy without a trigger is refused when it is composed.
+    """
+    with pytest.raises(ReplanningWithoutTrigger):
+        ComposedReplanning(
+            parameters=ReplanningParameters(),
+            replanning_log=_log(tmp_path),
+            triggers=[],
+            recovery=PlannedPathRecovery(avoids_collisions=False),
+        )
+
+
+def test_retracting_to_the_last_safe_joint_state_needs_its_trigger(
+    parked_daisy_world: World, tmp_path: Path
+):
+    """
+    The retreat to the last safe joint state needs the illegal joint state trigger.
+    """
+    transformation = ComposedReplanning(
+        parameters=ReplanningParameters(),
+        replanning_log=_log(tmp_path),
+        triggers=[Stalling()],
+        retreat=RetractToLastSafeJointState(avoids_collisions=True),
+        recovery=PlannedPathRecovery(avoids_collisions=True),
+    )
+
+    with pytest.raises(RetreatWithoutItsTrigger):
+        _prepared_plan(parked_daisy_world, transformation)
+
+
+# %% command line
+
+
+@pytest.mark.parametrize("avoids_collisions", [True, False])
+def test_trial_command_line_carries_contact_and_shoulder_pan_turn(
+    tmp_path: Path, avoids_collisions: bool
+):
+    """
+    The trial's command line carries the contact trigger and the turn settings.
+    """
+    settings = ShoulderPanTurnSettings(avoids_collisions=avoids_collisions)
+    parameters = ReplanningParameters(contact_trigger_distance=0.002)
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        replans_on_stagnation=True,
+        replans_on_contact=True,
+        retract_target=RetractTarget.WHOLE_MOTION,
+        shoulder_pan_turn=settings,
+        replanning_parameters=parameters,
+    )
+    arguments = _parser().parse_args(
+        trial.command_line[trial.command_line.index(Command.TRIAL) :]
+    )
+
+    assert arguments.replans_on_contact
+    assert arguments.retract_target == RetractTarget.WHOLE_MOTION
+    assert _shoulder_pan_turn(arguments) == settings
+    assert _replanning_parameters(arguments) == parameters

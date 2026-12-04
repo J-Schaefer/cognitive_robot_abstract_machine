@@ -21,7 +21,6 @@ from experiments.daisy_cable_replanning.command_line import _elbow_flip, _parser
 from experiments.daisy_cable_replanning.elbow_flip import (
     ElbowFlip,
     ElbowFlipPath,
-    ElbowFlipReplanning,
     ElbowFlipSettings,
     FlippedJoint,
 )
@@ -34,6 +33,12 @@ from experiments.daisy_cable_replanning.replanning import (
     ProbedJointState,
     ReplanningLog,
     ReplanningParameters,
+)
+from experiments.daisy_cable_replanning.replanning_strategies import (
+    ComposedReplanning,
+    ElbowFlipRecovery,
+    RetraceRecentControlCycles,
+    Stalling,
 )
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
@@ -226,6 +231,9 @@ def test_flip_path_flips_while_one_gripper_is_closed(
 def test_flip_recovers_the_stuck_goal_after_retracing_if_asked(
     parked_daisy_world: World, tmp_path: Path, retraces: bool
 ):
+    """
+    The flip runs after a retrace of the recent control cycles only if asked.
+    """
     robot = _robot(parked_daisy_world)
     plan = Sequence(
         nodes=[
@@ -242,14 +250,23 @@ def test_flip_recovers_the_stuck_goal_after_retracing_if_asked(
                 RobotAccess(robot=robot),
                 PlanRewriting(
                     transformations=[
-                        ElbowFlipReplanning(
+                        ComposedReplanning(
                             parameters=ReplanningParameters(),
                             replanning_log=ReplanningLog(
                                 path=tmp_path / "log.jsonl",
                                 trial=0,
                                 motion_tracker=ActiveMotionTracker(),
                             ),
-                            settings=ElbowFlipSettings(retraces=retraces),
+                            triggers=[Stalling()],
+                            retreat=(
+                                RetraceRecentControlCycles(avoids_collisions=True)
+                                if retraces
+                                else None
+                            ),
+                            recovery=ElbowFlipRecovery(
+                                avoids_collisions=False,
+                                joint_limit_margin=ElbowFlipSettings.joint_limit_margin,
+                            ),
                         )
                     ]
                 ),
