@@ -59,7 +59,11 @@ from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.daisy import DAiSy, DAiSyGripper
 from semantic_digital_twin.robots.robot_parts import Arm
-from semantic_digital_twin.semantic_annotations.deformable_cable import DeformableCable
+from semantic_digital_twin.semantic_annotations.deformable_cable import (
+    DeformableCable,
+    RodMaterial,
+    RodStiffness,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Color
 from typing_extensions import Any, Self
@@ -332,6 +336,17 @@ class DAiSyCableDemonstration:
     number_of_cable_segments: int = 20
     """
     How many segments the cable is simulated with.
+    """
+
+    cable_material: RodMaterial = field(default_factory=RodMaterial)
+    """
+    What the cable is made of: its density, damping and friction.
+    """
+
+    cable_stiffness: RodStiffness | None = None
+    """
+    How strongly the cable resists stretching, bending and twisting; that of a solid rod
+    of :attr:`cable_material` if ``None``.
     """
 
     finger_position_on_cable: float = 0.041
@@ -681,6 +696,8 @@ class DAiSyCableDemonstration:
             ],
             number_of_segments=self.number_of_cable_segments,
             radius=self.cable_radius,
+            material=self.cable_material,
+            stiffness=self.cable_stiffness,
             color=self.cable_color,
         )
 

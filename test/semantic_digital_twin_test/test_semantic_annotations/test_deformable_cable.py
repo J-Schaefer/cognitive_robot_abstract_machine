@@ -11,9 +11,11 @@ import pytest
 from krrood_spatial_math.spatial_types import Point3Dimensional
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.deformable_cable import (
+    CircularCrossSection,
     DeformableCable,
     Polyline,
     RodMaterial,
+    RodStiffness,
 )
 from semantic_digital_twin.semantic_annotations.exceptions import (
     ArcLengthOutsideCableError,
@@ -172,36 +174,69 @@ def test_a_cable_needs_at_least_one_segment(empty_world):
         )
 
 
-# %% stiffness of a circular cross section
+# %% stiffness
 
 
-def test_the_bending_stiffness_of_a_cable_is_that_of_a_round_beam(l_shaped_cable):
+def test_a_solid_rod_bends_with_its_young_modulus_times_its_second_moment_of_area():
     """
-    A cable resists bending with Young's modulus times the second moment of area of a
-    circle.
+    A solid rod resists bending with Young's modulus times the second moment of area of
+    a circle.
     """
-    material = l_shaped_cable.material
-    radius = l_shaped_cable.radius
+    material = RodMaterial()
+    radius = 0.0025
 
-    assert l_shaped_cable.bending_stiffness == pytest.approx(
+    stiffness = RodStiffness.from_solid_rod(
+        material=material, cross_section=CircularCrossSection(radius=radius)
+    )
+
+    assert stiffness.bending == pytest.approx(
         material.young_modulus * math.pi * radius**4 / 4
     )
 
 
-def test_a_round_cable_resists_twisting_with_twice_its_second_moment_of_area():
+def test_a_solid_rod_twists_with_twice_its_second_moment_of_area():
     """
-    A cable resists twisting with its shear modulus times the polar moment of a circle,
-    twice its second moment of area.
+    A solid rod resists twisting with its shear modulus times the polar moment of a
+    circle, twice its second moment of area.
     """
-    cable = DeformableCable(
-        name=PrefixedName("cable"),
-        radius=0.002,
+    cross_section = CircularCrossSection(radius=0.002)
+
+    stiffness = RodStiffness.from_solid_rod(
         material=RodMaterial(young_modulus=2.6e6, poisson_ratio=0.3),
+        cross_section=cross_section,
     )
 
-    assert cable.torsional_stiffness == pytest.approx(
-        1.0e6 * 2 * cable.second_moment_of_area
+    assert stiffness.torsional == pytest.approx(
+        1.0e6 * 2 * cross_section.second_moment_of_area
     )
+
+
+def test_a_cable_without_a_stiffness_is_as_stiff_as_a_solid_rod(l_shaped_cable):
+    """
+    A cable laid without a stiffness of its own is as stiff as a solid rod of its
+    material and cross section.
+    """
+    assert l_shaped_cable.stiffness == RodStiffness.from_solid_rod(
+        material=l_shaped_cable.material, cross_section=l_shaped_cable.cross_section
+    )
+
+
+def test_a_cable_keeps_the_stiffness_it_was_laid_with(empty_world):
+    """
+    A cable laid with a stiffness of its own keeps it, whatever its material.
+    """
+    stiffness = RodStiffness(axial=500.0, bending=1.0e-5, torsional=2.0e-5)
+
+    cable = DeformableCable.along_polyline(
+        world=empty_world,
+        name=PrefixedName("cable"),
+        polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
+        number_of_segments=2,
+        radius=0.0025,
+        stiffness=stiffness,
+    )
+
+    assert cable.stiffness is stiffness
 
 
 # %% the cable in a world

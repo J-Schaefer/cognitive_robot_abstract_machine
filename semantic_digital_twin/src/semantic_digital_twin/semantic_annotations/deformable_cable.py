@@ -100,6 +100,9 @@ class Polyline:
 class RodMaterial:
     """
     The isotropic, linear elastic material a cable is made of.
+
+    Its moduli set the stiffness of a cable only where none is given, see
+    :meth:`RodStiffness.from_solid_rod`.
     """
 
     young_modulus: float = 5.0e6
@@ -142,6 +145,84 @@ class RodMaterial:
         return self.young_modulus / (2.0 * (1.0 + self.poisson_ratio))
 
 
+# %% cross section and stiffness
+
+
+@dataclass(kw_only=True)
+class CircularCrossSection:
+    """
+    The circular cross section of a cable.
+    """
+
+    radius: float
+    """
+    Radius, in metres.
+    """
+
+    @property
+    def area(self) -> float:
+        """
+        Area, in square metres.
+        """
+        return math.pi * self.radius**2
+
+    @property
+    def second_moment_of_area(self) -> float:
+        """
+        Second moment of area about a diameter, in metres to the fourth.
+        """
+        return math.pi * self.radius**4 / 4.0
+
+    @property
+    def polar_moment_of_area(self) -> float:
+        """
+        Polar moment of area about the centre, in metres to the fourth; twice the second
+        moment of area of a circle.
+        """
+        return 2.0 * self.second_moment_of_area
+
+
+@dataclass(kw_only=True)
+class RodStiffness:
+    """
+    How strongly a cable resists stretching, bending and twisting.
+
+    A stranded cable bends far more easily than a solid rod of its jacket material, so
+    each stiffness is stated on its own.
+    """
+
+    axial: float
+    """
+    Resistance to stretching, in newtons.
+    """
+
+    bending: float
+    """
+    Resistance to bending, in newton square metres; the lower, the more flexible the
+    cable.
+    """
+
+    torsional: float
+    """
+    Resistance to twisting, in newton square metres.
+    """
+
+    @classmethod
+    def from_solid_rod(
+        cls, *, material: RodMaterial, cross_section: CircularCrossSection
+    ) -> Self:
+        """
+        :param material: The material of the rod.
+        :param cross_section: The cross section of the rod.
+        :return: The stiffness of a solid rod of that material and cross section.
+        """
+        return cls(
+            axial=material.young_modulus * cross_section.area,
+            bending=material.young_modulus * cross_section.second_moment_of_area,
+            torsional=material.shear_modulus * cross_section.polar_moment_of_area,
+        )
+
+
 # %% cable
 
 
@@ -165,6 +246,11 @@ class DeformableCable(SemanticAnnotation):
     What the cable is made of.
     """
 
+    stiffness: RodStiffness
+    """
+    How strongly the cable resists stretching, bending and twisting.
+    """
+
     node_bodies: list[Body] = field(default_factory=list)
     """
     One body per node, from one end of the cable to the other, each on a
@@ -185,6 +271,7 @@ class DeformableCable(SemanticAnnotation):
         number_of_segments: int,
         radius: float,
         material: RodMaterial | None = None,
+        stiffness: RodStiffness | None = None,
         color: Color | None = None,
     ) -> Self:
         """
@@ -202,6 +289,8 @@ class DeformableCable(SemanticAnnotation):
         :param number_of_segments: How many straight segments the centreline has.
         :param radius: Radius of the cross section, in metres.
         :param material: What the cable is made of; the default material if ``None``.
+        :param stiffness: How strongly the cable resists stretching, bending and
+            twisting; that of a solid rod of ``material`` if ``None``.
         :param color: The colour the cable is drawn in; white if ``None``.
         :return: The cable.
         :raises TooFewCableSegmentsError: If ``number_of_segments`` is below one.
@@ -215,10 +304,19 @@ class DeformableCable(SemanticAnnotation):
         )
         shape_color = color if color is not None else Color.WHITE()
         segment_lengths = numpy.linalg.norm(numpy.diff(corners, axis=0), axis=1)
+        rod_material = material if material is not None else RodMaterial()
         cable = cls(
             name=name,
             radius=radius,
-            material=material if material is not None else RodMaterial(),
+            material=rod_material,
+            stiffness=(
+                stiffness
+                if stiffness is not None
+                else RodStiffness.from_solid_rod(
+                    material=rod_material,
+                    cross_section=CircularCrossSection(radius=radius),
+                )
+            ),
         )
         root = world.root
         with world.modify_world():
@@ -307,55 +405,25 @@ class DeformableCable(SemanticAnnotation):
         return self.centreline.length
 
     @property
-    def cross_section_area(self) -> float:
+    def cross_section(self) -> CircularCrossSection:
         """
-        Area of the cross section, in square metres.
+        The cross section of the cable.
         """
-        return math.pi * self.radius**2
-
-    @property
-    def second_moment_of_area(self) -> float:
-        """
-        Second moment of area of the cross section about a diameter, in metres to the
-        fourth.
-        """
-        return math.pi * self.radius**4 / 4.0
-
-    @property
-    def axial_stiffness(self) -> float:
-        """
-        Resistance to stretching, in newtons.
-        """
-        return self.material.young_modulus * self.cross_section_area
-
-    @property
-    def bending_stiffness(self) -> float:
-        """
-        Resistance to bending, in newton square metres.
-        """
-        return self.material.young_modulus * self.second_moment_of_area
-
-    @property
-    def torsional_stiffness(self) -> float:
-        """
-        Resistance to twisting, in newton square metres; the polar moment of a circle is
-        twice its second moment of area.
-        """
-        return self.material.shear_modulus * 2.0 * self.second_moment_of_area
+        return CircularCrossSection(radius=self.radius)
 
     @property
     def linear_density(self) -> float:
         """
         Mass per length, in kilograms per metre.
         """
-        return self.material.density * self.cross_section_area
+        return self.material.density * self.cross_section.area
 
     @property
     def rotational_inertia_per_length(self) -> float:
         """
         Moment of inertia about the centreline per length, in kilogram metres.
         """
-        return self.material.density * 2.0 * self.second_moment_of_area
+        return self.material.density * self.cross_section.polar_moment_of_area
 
     def point_at_arc_length(self, *, arc_length: float) -> Point3Dimensional:
         """

@@ -26,7 +26,10 @@ from semantic_digital_twin.adapters.superdex.exceptions import (
     CableNodeOutOfRangeError,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from semantic_digital_twin.semantic_annotations.deformable_cable import DeformableCable
+from semantic_digital_twin.semantic_annotations.deformable_cable import (
+    DeformableCable,
+    RodStiffness,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
@@ -96,11 +99,15 @@ class CableScene:
 
 
 def build_cable_scene(
-    *, cable_ends: list[tuple[float, float, float]], table_thickness: float = 0.06
+    *,
+    cable_ends: list[tuple[float, float, float]],
+    table_thickness: float = 0.06,
+    stiffness: RodStiffness | None = None,
 ) -> CableScene:
     """
     :param cable_ends: The points the cable runs through, in metres.
     :param table_thickness: How thick the table is, in metres.
+    :param stiffness: The stiffness of the cable; that of a solid rod if ``None``.
     :return: The scene with a straight cable between ``cable_ends``.
     """
     world = World()
@@ -139,6 +146,7 @@ def build_cable_scene(
             ],
             number_of_segments=25,
             radius=0.0025,
+            stiffness=stiffness,
         )
     return CableScene(
         world=world, table=table, finger_connections=finger_connections, cable=cable
@@ -215,6 +223,31 @@ def test_a_step_moves_the_node_bodies_onto_the_simulated_nodes(cable_world):
         simulation.cables[0].node_positions,
         atol=1e-9,
     )
+
+
+def test_a_stiffer_cable_droops_less(lying_cable_world):
+    """
+    A cable held level at one end droops less the stiffer it is to bend.
+    """
+    default = lying_cable_world.cable.stiffness
+    tip_heights = []
+    for bending in (default.bending, 100.0 * default.bending):
+        scene = build_cable_scene(
+            cable_ends=[(0, 0, 0.2), (0.25, 0, 0.2)],
+            stiffness=RodStiffness(
+                axial=default.axial, bending=bending, torsional=default.torsional
+            ),
+        )
+        scene.place_fingers(half_gap=0.02, height=0.5)
+        simulation = scene.create_simulation()
+        for node_index in (0, 1):
+            simulation.pin(
+                cable=scene.cable, node_index=node_index, body=scene.world.root
+            )
+        step_for(simulation=simulation, duration=timedelta(seconds=1))
+        tip_heights.append(scene.cable.centreline.corners[-1][2])
+
+    assert tip_heights[1] > tip_heights[0] + 0.01
 
 
 # %% contact

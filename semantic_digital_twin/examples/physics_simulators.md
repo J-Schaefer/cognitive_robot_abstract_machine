@@ -449,6 +449,35 @@ simulation.cable_simulation.release(pin=pin)
 print(cable.point_at_arc_length(arc_length=0.1))
 ```
 
+The polyline sets the cable's length, and `number_of_segments` sets how finely it is
+simulated. A
+{py:class}`~semantic_digital_twin.semantic_annotations.deformable_cable.RodMaterial` sets
+its density, damping and friction. By default the cable is as stiff as a solid rod of that
+material. A stranded cable bends far more easily than that, so you can pass a
+{py:class}`~semantic_digital_twin.semantic_annotations.deformable_cable.RodStiffness` to
+state how strongly it resists stretching, bending and twisting:
+
+```python
+from semantic_digital_twin.semantic_annotations.deformable_cable import (
+    RodMaterial,
+    RodStiffness,
+)
+
+flexible_cable = DeformableCable.along_polyline(
+    world=world,
+    name=PrefixedName("flexible_cable"),
+    polyline=[Point3(0.5, 0.6, 1.0, reference_frame=world.root),
+              Point3(0.5, 0.6, 0.6, reference_frame=world.root)],
+    number_of_segments=20,
+    radius=0.003,
+    material=RodMaterial(density=2500.0, friction_coefficient=0.6),
+    stiffness=RodStiffness(axial=2.0e3, bending=2.0e-5, torsional=1.0e-5),
+)
+```
+
+The DAiSy cable demonstrations take these as `cable_length`, `cable_radius`,
+`number_of_cable_segments`, `cable_material` and `cable_stiffness`.
+
 Only the stepped simulation advances the cables, which is what
 {py:class}`~coraplex.plans.executors.PhysicallySimulatedPlanExecutor` uses. In the
 `experiments.minimal_cable_demo` package DAiSy picks a cable up from its table with one

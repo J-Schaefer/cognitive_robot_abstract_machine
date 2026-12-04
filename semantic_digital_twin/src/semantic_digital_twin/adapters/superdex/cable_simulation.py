@@ -187,9 +187,9 @@ class SimulatedCable:
             )
         )
         material = superdex_physics.experimental.RodMaterialParams()
-        material.axial_stiffness = cable.axial_stiffness
-        material.flexural_stiffness = [cable.bending_stiffness] * 2
-        material.torsional_stiffness = cable.torsional_stiffness
+        material.axial_stiffness = cable.stiffness.axial
+        material.flexural_stiffness = [cable.stiffness.bending] * 2
+        material.torsional_stiffness = cable.stiffness.torsional
         material.linear_density = cable.linear_density
         material.linear_rotational_inertia = cable.rotational_inertia_per_length
         material.stiffness_damping_coefficient = cable.material.stiffness_damping
