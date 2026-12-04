@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 from datetime import timedelta
 
+import numpy
 import pytest
 from semantic_digital_twin.robots.daisy import DAiSy
 
@@ -18,6 +19,7 @@ from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.minimal_cable_demo.daisy_cable_scene import CommandLineFlag
 from experiments.minimal_cable_demo.demo import MinimalCableDemonstration
+from semantic_digital_twin.semantic_annotations.deformable_cable import DeformableCable
 from semantic_digital_twin.world_description.degree_of_freedom import (
     DegreeOfFreedom,
 )
@@ -109,6 +111,66 @@ def test_the_simulated_robot_is_commanded_where_the_running_giskard_moved_the_ro
     assert world.state[
         world.get_degree_of_freedom_by_name(finger.raw_dof.name).id
     ].position == pytest.approx(target_position)
+
+
+# %% the cable in the world the running Giskard serves
+
+
+@pytest.fixture
+def demonstration_with_a_cable_in_both_worlds():
+    """
+    A demonstration following a running Giskard, stood in for by a world of its own,
+    with the cable laid in the simulated world and a started simulation of it.
+    """
+    demonstration = MinimalCableDemonstration(headless=True, uses_running_giskard=True)
+    world, _ = MinimalCableDemonstration(headless=True).create_world()
+    demonstration.giskard_world, _ = MinimalCableDemonstration(
+        headless=True
+    ).create_world()
+    cable = demonstration.lay_cable_on_the_table(world=world)
+    simulation = demonstration.create_simulation(world=world)
+    yield demonstration, cable, simulation
+    demonstration.tear_down(simulation=simulation)
+
+
+def test_the_world_the_running_giskard_serves_shows_the_simulated_cable(
+    demonstration_with_a_cable_in_both_worlds,
+):
+    """
+    While the cable settles, the world the running Giskard serves holds a cable whose
+    nodes are where the simulated cable's are.
+    """
+    demonstration, cable, simulation = demonstration_with_a_cable_in_both_worlds
+
+    demonstration.let_the_cable_settle(
+        simulation=simulation, duration=timedelta(seconds=0.2)
+    )
+
+    [shown] = demonstration.giskard_world.get_semantic_annotations_by_type(
+        DeformableCable
+    )
+    numpy.testing.assert_allclose(
+        shown.centreline.corners, cable.centreline.corners, atol=1e-9
+    )
+
+
+def test_tearing_down_takes_the_cable_out_of_the_world_the_running_giskard_serves(
+    demonstration_with_a_cable_in_both_worlds,
+):
+    """
+    Tearing the demonstration down leaves the world the running Giskard serves without
+    the cable and its node bodies.
+    """
+    demonstration, cable, simulation = demonstration_with_a_cable_in_both_worlds
+    giskard_world = demonstration.giskard_world
+    bodies_with_the_cable = len(giskard_world.bodies)
+
+    demonstration.tear_down(simulation=simulation)
+
+    assert (
+        giskard_world.get_semantic_annotations_by_type(DeformableCable),
+        len(giskard_world.bodies),
+    ) == ([], bodies_with_the_cable - len(cable.node_bodies))
 
 
 # %% command line

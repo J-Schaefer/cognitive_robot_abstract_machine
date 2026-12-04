@@ -54,6 +54,7 @@ from semantic_digital_twin.adapters.superdex.mujoco_cable_simulation import (
     MujocoSuperdexSim,
 )
 from semantic_digital_twin.adapters.urdf import URDFParser
+from semantic_digital_twin.callbacks.callback import StateChangeCallback
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -281,6 +282,30 @@ class CommandedJointPositions:
         )
 
 
+@dataclass(eq=False, kw_only=True)
+class CableMirror(StateChangeCallback):
+    """
+    Keeps a cable of another world, such as the one a running Giskard serves, on the
+    nodes of a cable of the observed world whenever the observed world's state changes.
+    """
+
+    original: DeformableCable
+    """
+    The cable of the observed world.
+    """
+
+    copy: DeformableCable
+    """
+    The cable of the other world, moved onto the nodes of :attr:`original`.
+    """
+
+    def on_state_change(self, **kwargs: Any) -> None:
+        nodes = self.original.centreline.corners
+        if numpy.array_equal(nodes, self.copy.centreline.corners):
+            return
+        self.copy.move_nodes_to(positions=nodes)
+
+
 # %% demonstration
 
 
@@ -321,6 +346,13 @@ class DAiSyCableDemonstration:
     """
     The world the running Giskard serves, kept in step with it, ``None`` until
     :meth:`create_world` joins it.
+    """
+
+    cable_mirror: CableMirror | None = field(init=False, default=None)
+    """
+    What keeps a copy of the simulated cable in :attr:`giskard_world`, so that the
+    running Giskard and RViz show it; ``None`` until :meth:`lay_cable_on_the_table`
+    lays the cable while :attr:`uses_running_giskard`.
     """
 
     cable_length: float = 0.4
@@ -498,14 +530,22 @@ class DAiSyCableDemonstration:
 
     def tear_down(self, *, simulation: MujocoSuperdexSim) -> None:
         """
-        Stop the simulation, write :attr:`video` if there is one and leave the ROS
-        session if one was started.
+        Stop the simulation, write :attr:`video` if there is one, take the copy of the
+        cable out of :attr:`giskard_world` and leave the ROS session if one was started.
 
         :param simulation: The running simulation.
         """
         simulation.stop_simulation()
         if self.video is not None:
             self.video.write()
+        if self.cable_mirror is not None:
+            self.cable_mirror.stop()
+            copy = self.cable_mirror.copy
+            with self.giskard_world.modify_world():
+                self.giskard_world.remove_semantic_annotation(copy)
+                for body in copy.node_bodies:
+                    self.giskard_world.remove_branch_from_world(body)
+            self.cable_mirror = None
         if self.ros_session is None:
             return
         self.ros_session.stop()
@@ -680,6 +720,9 @@ class DAiSyCableDemonstration:
         Add a straight cable to the world, lying on the table along the world's x axis
         with its end at :attr:`cable_end`, past the table's far edge.
 
+        While :attr:`uses_running_giskard`, a copy of the cable is laid in
+        :attr:`giskard_world` too and kept on the cable's nodes by :attr:`cable_mirror`.
+
         :param world: The world to add the cable to.
         :return: The cable.
         """
@@ -687,6 +730,29 @@ class DAiSyCableDemonstration:
             [*self.cable_end, self.table_top(world=world) + self.cable_radius]
         )
         start = end - numpy.array([self.cable_length, 0.0, 0.0])
+        cable = self._lay_cable(world=world, start=start, end=end)
+        if self.uses_running_giskard:
+            self.cable_mirror = CableMirror(
+                _world=world,
+                original=cable,
+                copy=self._lay_cable(world=self.giskard_world, start=start, end=end),
+            )
+        return cable
+
+    def _lay_cable(
+        self,
+        *,
+        world: World,
+        start: NDArray[numpy.float64],
+        end: NDArray[numpy.float64],
+    ) -> DeformableCable:
+        """
+        :param world: The world to add the cable to.
+        :param start: Where the cable starts, in the frame of the world root.
+        :param end: Where the cable ends, in the frame of the world root.
+        :return: A new straight cable between the two points, made as the fields of
+            this demonstration describe it.
+        """
         return DeformableCable.along_polyline(
             world=world,
             name=PrefixedName("cable"),
