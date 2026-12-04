@@ -156,14 +156,23 @@ class PlanExecutor(Executor, ABC):
     )
     """
     Degrees of freedom whose motion counts as progress to the stall detection: while one
-    of them moves faster than :attr:`standstill_velocity`, no plan node is given up on.
+    of them moved faster than :attr:`standstill_velocity` on average over
+    :attr:`standstill_window`, no plan node is given up on.
+
     Empty to judge progress by the converging tasks alone.
     """
 
     standstill_velocity: float = field(default=0.01, kw_only=True)
     """
-    Speed, in the units of a degree of freedom per second, at or below which one of
-    :attr:`moving_degrees_of_freedom` counts as standing still.
+    Average speed over :attr:`standstill_window`, in the units of a degree of freedom
+    per second, at or below which one of :attr:`moving_degrees_of_freedom` counts as
+    standing still.
+    """
+
+    standstill_window: timedelta = field(default=timedelta(seconds=1), kw_only=True)
+    """
+    Simulated time over which the distance each of :attr:`moving_degrees_of_freedom`
+    moved is measured, so one reversing fast without getting anywhere stands still.
     """
 
     debug: bool = field(default=False, kw_only=True)
@@ -302,6 +311,7 @@ class PlanExecutor(Executor, ABC):
                 monitored_node=plan_node,
                 moving_degrees_of_freedom=self.moving_degrees_of_freedom,
                 standstill_velocity=self.standstill_velocity,
+                standstill_window=self.standstill_window,
             )
             statechart.add_node(node=still_progressing)
             statechart.add_node(node=still_progressing.cancel_motion())

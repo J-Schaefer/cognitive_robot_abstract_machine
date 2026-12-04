@@ -21,6 +21,7 @@ from giskardpy.motion_statechart.graph_node import EndMotion, MotionStatechartNo
 from cramph.node import NodeArtifacts
 from cramph.monitors import CountSimulationTimeSeconds
 from giskardpy.motion_statechart.monitors.progress_monitors import (
+    AnyDegreeOfFreedomMoving,
     AnyMonitoredTaskShortOfItsGoal,
     NoMonitoredTaskApproachingItsGoal,
     StillProgressing,
@@ -1160,6 +1161,7 @@ class ObservationsWhileAJointMoves:
             monitored_node=nothing_to_converge,
             timeout=STALL_TIMEOUT,
             moving_degrees_of_freedom=moving_degrees_of_freedom,
+            standstill_window=STALL_TIMEOUT,
         )
         motion_control = MotionControl()
         executor = StatechartExecutor(
@@ -1213,3 +1215,89 @@ class TestMovingDegreesOfFreedom:
         )
 
         assert ObservationStateValue.FALSE in recorded.while_moving
+
+
+# %% degrees of freedom alternating their direction
+
+
+@dataclass(kw_only=True)
+class ScriptedJointMotion:
+    """
+    A prismatic joint put to given positions and velocities on successive control
+    cycles, as if a controller moved it, with a node watching whether it moves.
+    """
+
+    positions: list[float]
+    """
+    The position the joint is put to after each control cycle, in metres.
+    """
+
+    velocities: list[float]
+    """
+    The velocity the joint is given after each control cycle, in metres per second.
+    """
+
+    def observations(self, *, world: World) -> list[ObservationStateValue]:
+        """
+        :param world: A world of one prismatic joint without position limits.
+        :return: The observation of a node watching the joint after each control cycle.
+        """
+        connection = world.get_connections_by_type(PrismaticConnection)[0]
+        moving = AnyDegreeOfFreedomMoving(degrees_of_freedom=[connection.dof])
+        executor = StatechartExecutor(
+            context=StatechartContext(world=world), extensions=[MotionControl()]
+        )
+        motion_statechart = Statechart(context=executor.context)
+        motion_statechart.add_node(node=moving)
+        executor.compile(statechart=motion_statechart)
+        observations = []
+        for position, velocity in zip(self.positions, self.velocities):
+            world.state[connection.dof.id].position = position
+            world.state[connection.dof.id].velocity = velocity
+            world.notify_state_change()
+            executor.tick()
+            observations.append(moving.observation_state)
+        return observations
+
+
+class TestDegreesOfFreedomAlternatingTheirDirection:
+    """
+    A degree of freedom that keeps reversing fast without getting anywhere, as a joint
+    chattering against a collision constraint does, stands still; one that gets
+    somewhere moves.
+    """
+
+    cycles: int = 100
+    """
+    How many control cycles each joint motion lasts, several times the window the moved
+    distance is measured over.
+    """
+
+    def test_a_joint_reversing_every_cycle_stands_still(
+        self, *, prismatic_world_no_position_limits: World
+    ):
+        chattering = ScriptedJointMotion(
+            positions=[0.003 * (cycle % 2) for cycle in range(self.cycles)],
+            velocities=[0.07 * (-1) ** cycle for cycle in range(self.cycles)],
+        )
+
+        observations = chattering.observations(world=prismatic_world_no_position_limits)
+
+        assert observations[-1] == ObservationStateValue.FALSE
+
+    def test_a_joint_moving_steadily_moves(
+        self, *, prismatic_world_no_position_limits: World
+    ):
+        control_time_step = MotionControl().qp_controller_config.control_time_step
+        velocity = 0.05
+        steady = ScriptedJointMotion(
+            positions=[
+                velocity * control_time_step.total_seconds() * cycle
+                for cycle in range(self.cycles)
+            ],
+            velocities=[velocity] * self.cycles,
+        )
+
+        observations = steady.observations(world=prismatic_world_no_position_limits)
+
+        assert observations[-1] == ObservationStateValue.TRUE

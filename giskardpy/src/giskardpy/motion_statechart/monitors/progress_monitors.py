@@ -411,31 +411,127 @@ class AnyMonitoredTaskShortOfItsGoal(EndedByOwner, MotionStatechartNode):
 @dataclass(eq=False, repr=False, kw_only=True)
 class AnyDegreeOfFreedomMoving(EndedByOwner, MotionStatechartNode):
     """
-    Turns ``True`` while at least one of :attr:`degrees_of_freedom` moves faster than
-    :attr:`standstill_velocity`.
+    Turns ``True`` while at least one of :attr:`degrees_of_freedom` got further than
+    :attr:`standstill_velocity` allows over the last :attr:`window`.
+
+    A degree of freedom that reverses its direction fast without getting anywhere, as a
+    joint chattering against a collision constraint does, therefore stands still,
+    however fast it moves at any one moment.
     """
 
     degrees_of_freedom: list[DegreeOfFreedom]
     """
-    The degrees of freedom whose velocities are watched.
+    The degrees of freedom whose positions are watched.
     """
 
     standstill_velocity: float = 0.01
     """
-    Speed, in the units of a degree of freedom per second, at or below which it counts
-    as standing still.
+    Average speed over :attr:`window`, in the units of a degree of freedom per second,
+    at or below which it counts as standing still.
     """
 
+    window: timedelta = timedelta(seconds=1)
+    """
+    Simulated time over which the distance a degree of freedom moved is measured; until
+    this node has run that long, the time it has run.
+    """
+
+    _recent_positions: list[NDArray[np.float64]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    """
+    The positions of :attr:`degrees_of_freedom` on the control cycles of the last
+    :attr:`window`, oldest first.
+    """
+
+    _window_start: Vector = field(init=False, repr=False)
+    """
+    The variables the observation reads the window through: the oldest of
+    :attr:`_recent_positions`, one per degree of freedom, followed by the seconds since.
+    """
+
+    _control_time_step: float = field(default=0.0, init=False, repr=False)
+    """
+    Seconds between control cycles.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        return super().required_context_extensions + (MotionControlContext,)
+
+    def set_up(self) -> None:
+        """
+        Register the window this node measures the moved distances over.
+        """
+        super().set_up()
+        self._control_time_step = self.context.require_extension(
+            extension_type=MotionControlContext
+        ).qp_controller_config.control_time_step.total_seconds()
+        self._window_start = Vector(
+            [
+                FloatVariable(f"{self.name}_{index}_position_at_window_start")
+                for index in range(len(self.degrees_of_freedom))
+            ]
+            + [FloatVariable(f"{self.name}_seconds_in_window")]
+        )
+        self.context.float_variable_data.register_expression(
+            expression=self._window_start
+        )
+        self._recent_positions = []
+        self._store_window()
+
     def build_artifacts(self) -> NodeArtifacts:
+        number_of_degrees_of_freedom = len(self.degrees_of_freedom)
+        moved_distances = sm.abs(
+            sm.Vector([dof.variables.position for dof in self.degrees_of_freedom])
+            - self._window_start[:number_of_degrees_of_freedom]
+        )
+        seconds_in_window = self._window_start[number_of_degrees_of_freedom]
         return NodeArtifacts(
             observation=sm.logic_any(
-                sm.abs(
-                    sm.Vector(
-                        [dof.variables.velocity for dof in self.degrees_of_freedom]
-                    )
-                )
-                > self.standstill_velocity
+                moved_distances > self.standstill_velocity * seconds_in_window
             )
+        )
+
+    def on_start(self) -> None:
+        self._recent_positions = []
+        self._store_window()
+
+    def on_tick(self) -> None:
+        """
+        Remember the positions the previous control cycle ended at, dropping those older
+        than :attr:`window`.
+        """
+        self._recent_positions.append(self._current_positions())
+        cycles_per_window = max(
+            1, round(self.window.total_seconds() / self._control_time_step)
+        )
+        del self._recent_positions[: -(cycles_per_window + 1)]
+        self._store_window()
+
+    def _current_positions(self) -> NDArray[np.float64]:
+        """
+        :return: The position of each of :attr:`degrees_of_freedom` now.
+        """
+        state = self.context.world.state
+        return np.array(
+            [state[dof.id].position for dof in self.degrees_of_freedom], dtype=float
+        )
+
+    def _store_window(self) -> None:
+        """
+        Copy the oldest of :attr:`_recent_positions` and the time since then into the
+        float variable data the observation reads; with nothing remembered yet, a window
+        of no time starting now, in which nothing moved.
+        """
+        window_start = (
+            self._recent_positions[0]
+            if self._recent_positions
+            else self._current_positions()
+        )
+        seconds = max(len(self._recent_positions) - 1, 0) * self._control_time_step
+        self.context.float_variable_data.set_value(
+            expression=self._window_start, value=np.append(window_start, seconds)
         )
 
 
@@ -482,8 +578,15 @@ class StillProgressing(EndedByOwner, CompositeNode):
 
     standstill_velocity: float = 0.01
     """
-    Speed, in the units of a degree of freedom per second, at or below which one of
-    :attr:`moving_degrees_of_freedom` counts as standing still.
+    Average speed over :attr:`standstill_window`, in the units of a degree of freedom
+    per second, at or below which one of :attr:`moving_degrees_of_freedom` counts as
+    standing still.
+    """
+
+    standstill_window: timedelta = timedelta(seconds=1)
+    """
+    Simulated time over which the distance each of :attr:`moving_degrees_of_freedom`
+    moved is measured, see :attr:`AnyDegreeOfFreedomMoving.window`.
     """
 
     @property
@@ -563,6 +666,7 @@ class StillProgressing(EndedByOwner, CompositeNode):
                 name=f"{self.name}/moving",
                 degrees_of_freedom=self.moving_degrees_of_freedom,
                 standstill_velocity=self.standstill_velocity,
+                window=self.standstill_window,
             )
             self._add_child_to_statechart(node=moving)
             stall_conditions.append(moving.observes_false)

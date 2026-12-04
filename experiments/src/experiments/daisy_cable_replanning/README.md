@@ -296,7 +296,7 @@ Every trial starts with both arms parked.
 | `retract_clearance` | 0 m | with `--retract-to last-clear-state`: distance on top of each pair's buffer zone that the retracted-to state keeps |
 | `retraced_control_cycles` | 200 | with `--retract-to recent-steps`: how many of its latest control cycles a stuck arm retraces |
 | `stall_watched_joints` | none | `--stall-waits-for-joints [arm\|elbow-and-wrist]`: a motion counts as stuck only while these joints of its arm stand still: every joint (`arm`, the default when the option is given) or the elbow and the three wrist joints |
-| `joint_standstill_velocity` | 0.01 rad/s | `--joint-standstill-velocity`: speed at or below which a joint stands still |
+| `joint_standstill_velocity` | 0.01 rad/s | `--joint-standstill-velocity`: average speed over the last second at or below which a joint stands still, so a joint reversing fast without getting anywhere stands still too |
 | `goal_sampling_seed` | 0 | seed of the seeds |
 | `distinct_goal_distance` | 0.05 rad | goal configurations closer than this count as one |
 

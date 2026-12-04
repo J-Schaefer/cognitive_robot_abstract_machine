@@ -218,6 +218,7 @@ def test_the_progress_monitor_waits_for_the_degrees_of_freedom_of_the_executor(
         extensions,
         moving_degrees_of_freedom=moving_degrees_of_freedom,
         standstill_velocity=0.02,
+        standstill_window=timedelta(seconds=0.5),
     )
 
     executor.compile(statechart=statechart_of(executor, plan))
@@ -225,6 +226,7 @@ def test_the_progress_monitor_waits_for_the_degrees_of_freedom_of_the_executor(
     [progress_monitor] = plan.statechart.get_nodes_by_type(node_type=StillProgressing)
     assert progress_monitor.moving_degrees_of_freedom == moving_degrees_of_freedom
     assert progress_monitor.standstill_velocity == executor.standstill_velocity
+    assert progress_monitor.standstill_window == executor.standstill_window
 
 
 @pytest.fixture
