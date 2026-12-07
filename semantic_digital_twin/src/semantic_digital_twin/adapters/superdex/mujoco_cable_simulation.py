@@ -108,7 +108,7 @@ class MujocoSuperdexSim(MujocoSim):
         mujoco.mj_forward(self.simulator._mj_model, self.simulator._mj_data)
 
     @called_positionally
-    def step_simulation(self, duration: timedelta) -> None:
+    def step_simulation(self, *, duration: timedelta) -> None:
         """
         Advance the rigid bodies as :meth:`MujocoSim.step_simulation` does, then the
         cables over the same period.

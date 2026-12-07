@@ -241,12 +241,12 @@ class RecordedMujocoSuperdexSim(MujocoSuperdexSim):
         self.video = video
 
     @called_positionally
-    def step_simulation(self, duration: timedelta) -> None:
+    def step_simulation(self, *, duration: timedelta) -> None:
         """
         Advance the simulation as :meth:`MujocoSuperdexSim.step_simulation` does, and
         capture it into :attr:`video`.
         """
-        super().step_simulation(duration)
+        super().step_simulation(duration=duration)
         self.video.advance(simulation=self, duration=duration)
 
 
@@ -563,7 +563,7 @@ class DAiSyCableDemonstration:
         :param duration: How long to step the physics for.
         """
         for _ in range(round(duration / self.control_period)):
-            simulation.step_simulation(self.control_period)
+            simulation.step_simulation(duration=self.control_period)
 
     def perform_kinematically(
         self, *, daisy: DAiSy, steps: list[StatechartNode]
@@ -661,7 +661,7 @@ class DAiSyCableDemonstration:
                 self._command_joint_positions(
                     world=simulation.world, positions=command.positions
                 )
-                simulation.step_simulation(self.control_period)
+                simulation.step_simulation(duration=self.control_period)
             execution.result()
         executor.close()
 
@@ -670,14 +670,19 @@ class DAiSyCableDemonstration:
         *, world: World, positions: dict[PrefixedName, float]
     ) -> None:
         """
-        :param world: The world whose joints to command.
+        Command the joints of DAiSy in a world; positions of other degrees of freedom,
+        such as those of the copy of the cable in :attr:`giskard_world`, are ignored.
+
+        :param world: The world whose robot's joints to command.
         :param positions: The positions to command them to, by the name of their degree
             of freedom.
         """
-        for name, position in positions.items():
-            world.state[
-                world.get_degree_of_freedom_by_name(name=name).id
-            ].position = position
+        [daisy] = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)
+        for connection in daisy.connections:
+            for degree_of_freedom in connection.dofs:
+                world.state[degree_of_freedom.id].position = positions[
+                    degree_of_freedom.name
+                ]
         world.notify_state_change()
 
     def _running_giskard_executor(self, *, daisy: DAiSy) -> RealRobotPlanExecutor:

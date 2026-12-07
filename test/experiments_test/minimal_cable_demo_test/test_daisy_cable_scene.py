@@ -19,7 +19,10 @@ from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.minimal_cable_demo.daisy_cable_scene import CommandLineFlag
 from experiments.minimal_cable_demo.demo import MinimalCableDemonstration
+from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.deformable_cable import DeformableCable
+from semantic_digital_twin.world_description.connections import Connection6DoF
+from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.world_description.degree_of_freedom import (
     DegreeOfFreedom,
 )
@@ -107,6 +110,39 @@ def test_the_simulated_robot_is_commanded_where_the_running_giskard_moved_the_ro
         )
     finally:
         simulation.stop_simulation()
+
+    assert world.state[
+        world.get_degree_of_freedom_by_name(name=finger.raw_dof.name).id
+    ].position == pytest.approx(target_position)
+
+
+def test_joints_only_the_running_giskard_has_are_not_commanded_in_the_simulation():
+    """
+    The world the running Giskard serves may hold degrees of freedom the simulated world
+    does not, such as the copy of the cable under Giskard's own root; the simulated
+    robot still starts where Giskard's robot is.
+    """
+    demonstration = MinimalCableDemonstration(headless=True, uses_running_giskard=True)
+    world, _ = MinimalCableDemonstration(headless=True).create_world()
+    demonstration.giskard_world, giskard_daisy = MinimalCableDemonstration(
+        headless=True
+    ).create_world()
+    giskard_world = demonstration.giskard_world
+    with giskard_world.modify_world():
+        body = Body(name=PrefixedName(name="only_in_the_giskard_world"))
+        giskard_world.add_body(body=body)
+        giskard_world.add_connection(
+            connection=Connection6DoF.create_with_dofs(
+                world=giskard_world, parent=giskard_world.root, child=body
+            )
+        )
+    [finger] = giskard_daisy.right_arm.end_effector.finger_connections
+    target_position = 0.02
+    giskard_world.state[finger.raw_dof.id].position = target_position
+    giskard_world.notify_state_change()
+
+    simulation = demonstration.create_simulation(world=world)
+    simulation.stop_simulation()
 
     assert world.state[
         world.get_degree_of_freedom_by_name(name=finger.raw_dof.name).id

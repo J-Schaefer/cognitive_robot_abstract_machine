@@ -98,7 +98,7 @@ def test_stepping_the_simulation_drops_the_cable_onto_the_table(
     )
 
     for _ in range(50):
-        simulation.step_simulation(timedelta(milliseconds=20))
+        simulation.step_simulation(duration=timedelta(milliseconds=20))
 
     table_top = (
         table.collision.bounding_box_collection_in_frame(reference_frame=world.root)
@@ -121,7 +121,7 @@ def test_mujoco_shows_the_cable_where_the_world_has_it(table_and_cable_simulatio
     )
 
     for _ in range(25):
-        simulation.step_simulation(timedelta(milliseconds=20))
+        simulation.step_simulation(duration=timedelta(milliseconds=20))
 
     body_poses = MujocoBodyPoses(simulator=simulation.simulator)
     numpy.testing.assert_allclose(
