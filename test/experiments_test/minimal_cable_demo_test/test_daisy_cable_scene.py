@@ -109,7 +109,7 @@ def test_the_simulated_robot_is_commanded_where_the_running_giskard_moved_the_ro
         simulation.stop_simulation()
 
     assert world.state[
-        world.get_degree_of_freedom_by_name(finger.raw_dof.name).id
+        world.get_degree_of_freedom_by_name(name=finger.raw_dof.name).id
     ].position == pytest.approx(target_position)
 
 
@@ -147,7 +147,7 @@ def test_the_world_the_running_giskard_serves_shows_the_simulated_cable(
     )
 
     [shown] = demonstration.giskard_world.get_semantic_annotations_by_type(
-        DeformableCable
+        semantic_annotation_type=DeformableCable
     )
     numpy.testing.assert_allclose(
         shown.centreline.corners, cable.centreline.corners, atol=1e-9
@@ -168,7 +168,9 @@ def test_tearing_down_takes_the_cable_out_of_the_world_the_running_giskard_serve
     demonstration.tear_down(simulation=simulation)
 
     assert (
-        giskard_world.get_semantic_annotations_by_type(DeformableCable),
+        giskard_world.get_semantic_annotations_by_type(
+            semantic_annotation_type=DeformableCable
+        ),
         len(giskard_world.bodies),
     ) == ([], bodies_with_the_cable - len(cable.node_bodies))
 

@@ -34,7 +34,7 @@ def empty_world() -> World:
     """
     world = World()
     with world.modify_world():
-        world.add_body(Body(name=PrefixedName("root")))
+        world.add_body(body=Body(name=PrefixedName(name="root")))
     return world
 
 
@@ -45,7 +45,7 @@ def l_shaped_cable(empty_world) -> DeformableCable:
     """
     return DeformableCable.along_polyline(
         world=empty_world,
-        name=PrefixedName("cable"),
+        name=PrefixedName(name="cable"),
         polyline=[
             Point3Dimensional(0, 0, 0.3),
             Point3Dimensional(0, 0, 0),
@@ -116,7 +116,7 @@ def test_each_node_body_points_along_the_segment_after_it(l_shaped_cable):
 
     z_axes = numpy.array(
         [
-            world.compute_forward_kinematics_np(world.root, body)[:3, 2]
+            world.compute_forward_kinematics_np(root=world.root, tip=body)[:3, 2]
             for body in l_shaped_cable.node_bodies
         ]
     )
@@ -167,7 +167,7 @@ def test_a_cable_needs_at_least_one_segment(empty_world):
     with pytest.raises(TooFewCableSegmentsError):
         DeformableCable.along_polyline(
             world=empty_world,
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
             number_of_segments=0,
             radius=0.0025,
@@ -229,7 +229,7 @@ def test_a_cable_keeps_the_stiffness_it_was_laid_with(empty_world):
 
     cable = DeformableCable.along_polyline(
         world=empty_world,
-        name=PrefixedName("cable"),
+        name=PrefixedName(name="cable"),
         polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
         number_of_segments=2,
         radius=0.0025,
@@ -249,10 +249,17 @@ def test_two_cables_of_different_names_are_both_part_of_a_world(empty_world):
     for name in ("first", "second"):
         DeformableCable.along_polyline(
             world=empty_world,
-            name=PrefixedName(name),
+            name=PrefixedName(name=name),
             polyline=[Point3Dimensional(0, 0, 0), Point3Dimensional(1, 0, 0)],
             number_of_segments=2,
             radius=0.0025,
         )
 
-    assert len(empty_world.get_semantic_annotations_by_type(DeformableCable)) == 2
+    assert (
+        len(
+            empty_world.get_semantic_annotations_by_type(
+                semantic_annotation_type=DeformableCable
+            )
+        )
+        == 2
+    )

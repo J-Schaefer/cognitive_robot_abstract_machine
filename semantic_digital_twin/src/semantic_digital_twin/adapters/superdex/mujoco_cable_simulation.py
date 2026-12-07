@@ -113,5 +113,5 @@ class MujocoSuperdexSim(MujocoSim):
         Advance the rigid bodies as :meth:`MujocoSim.step_simulation` does, then the
         cables over the same period.
         """
-        super().step_simulation(duration)
+        super().step_simulation(duration=duration)
         self.cable_simulation.step(duration=duration)

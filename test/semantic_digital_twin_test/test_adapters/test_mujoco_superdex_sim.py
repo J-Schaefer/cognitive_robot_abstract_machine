@@ -38,14 +38,14 @@ def table_and_cable_simulation():
     """
     world = World()
     with world.modify_world():
-        root = Body(name=PrefixedName("world"))
-        world.add_body(root)
+        root = Body(name=PrefixedName(name="world"))
+        world.add_body(body=root)
         table = Body(
-            name=PrefixedName("table"),
-            collision=ShapeCollection([Box(scale=Scale(0.6, 0.4, 0.4))]),
+            name=PrefixedName(name="table"),
+            collision=ShapeCollection(shapes=[Box(scale=Scale(x=0.6, y=0.4, z=0.4))]),
         )
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=root,
                 child=table,
                 parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
@@ -55,7 +55,7 @@ def table_and_cable_simulation():
         )
         DeformableCable.along_polyline(
             world=world,
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             polyline=[
                 Point3Dimensional(-0.1, 0, 0.45, reference_frame=root),
                 Point3Dimensional(0.2, 0, 0.45, reference_frame=root),
@@ -81,7 +81,7 @@ def test_mujoco_puts_a_fixed_body_where_the_world_has_it(table_and_cable_simulat
 
     numpy.testing.assert_allclose(
         MujocoBodyPoses(simulator=simulation.simulator).world_T_body(body=table),
-        world.compute_forward_kinematics_np(world.root, table),
+        world.compute_forward_kinematics_np(root=world.root, tip=table),
         atol=1e-6,
     )
 
@@ -93,7 +93,9 @@ def test_stepping_the_simulation_drops_the_cable_onto_the_table(
     Stepping MuJoCo steps the cable along, which falls onto the table's turned top.
     """
     world, table, simulation = table_and_cable_simulation
-    [cable] = world.get_semantic_annotations_by_type(DeformableCable)
+    [cable] = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DeformableCable
+    )
 
     for _ in range(50):
         simulation.step_simulation(timedelta(milliseconds=20))
@@ -114,7 +116,9 @@ def test_mujoco_shows_the_cable_where_the_world_has_it(table_and_cable_simulatio
     the world's state puts it.
     """
     world, table, simulation = table_and_cable_simulation
-    [cable] = world.get_semantic_annotations_by_type(DeformableCable)
+    [cable] = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DeformableCable
+    )
 
     for _ in range(25):
         simulation.step_simulation(timedelta(milliseconds=20))

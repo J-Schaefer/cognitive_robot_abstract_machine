@@ -487,7 +487,7 @@ class DAiSyCableDemonstration:
             :attr:`giskard_world` if :attr:`uses_running_giskard`.
         """
         world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
-        simulated_daisy = DAiSy.from_world(world)
+        simulated_daisy = DAiSy.from_world(world=world)
         if not self.uses_running_giskard:
             return world, simulated_daisy
         self.ros_session = RobotDemonstrationRosSession.start(
@@ -496,7 +496,9 @@ class DAiSyCableDemonstration:
         self.giskard_world = join_shared_world(
             self.ros_session.node, timeout_seconds=WORLD_FETCH_TIMEOUT_SECONDS
         )
-        [giskard_daisy] = self.giskard_world.get_semantic_annotations_by_type(DAiSy)
+        [giskard_daisy] = self.giskard_world.get_semantic_annotations_by_type(
+            semantic_annotation_type=DAiSy
+        )
         return world, giskard_daisy
 
     def create_simulation(self, *, world: World) -> MujocoSuperdexSim:
@@ -509,7 +511,9 @@ class DAiSyCableDemonstration:
             self._command_joint_positions(
                 world=world, positions=self.giskard_world.state.to_position_dict()
             )
-        colliding_bodies = [world.get_body_by_name(name) for name in DAiSyCableBody]
+        colliding_bodies = [
+            world.get_body_by_name(name=name) for name in DAiSyCableBody
+        ]
         if self.video is None:
             simulation = MujocoSuperdexSim(
                 world=world, colliding_bodies=colliding_bodies, headless=self.headless
@@ -542,9 +546,9 @@ class DAiSyCableDemonstration:
             self.cable_mirror.stop()
             copy = self.cable_mirror.copy
             with self.giskard_world.modify_world():
-                self.giskard_world.remove_semantic_annotation(copy)
+                self.giskard_world.remove_semantic_annotation(semantic_annotation=copy)
                 for body in copy.node_bodies:
-                    self.giskard_world.remove_branch_from_world(body)
+                    self.giskard_world.remove_branch_from_world(root=body)
             self.cable_mirror = None
         if self.ros_session is None:
             return
@@ -672,7 +676,7 @@ class DAiSyCableDemonstration:
         """
         for name, position in positions.items():
             world.state[
-                world.get_degree_of_freedom_by_name(name).id
+                world.get_degree_of_freedom_by_name(name=name).id
             ].position = position
         world.notify_state_change()
 
@@ -755,7 +759,7 @@ class DAiSyCableDemonstration:
         """
         return DeformableCable.along_polyline(
             world=world,
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             polyline=[
                 Point3Dimensional(*start, reference_frame=world.root),
                 Point3Dimensional(*end, reference_frame=world.root),
@@ -830,7 +834,7 @@ class DAiSyCableDemonstration:
         """
         return SetGripperAction(
             gripper_configuration=arm.end_effector.default_configuration(
-                GripperState.OPEN
+                state_type=GripperState.OPEN
             )
         )
 
@@ -854,7 +858,14 @@ class DAiSyCableDemonstration:
         rotation = numpy.stack([closing, numpy.cross(pointing, closing), pointing], 1)
         x, y, z, w = Rotation.from_matrix(rotation).as_quat()
         return Pose3Dimensional.from_xyz_quaternion(
-            *grip_point, x, y, z, w, reference_frame=world.root
+            pos_x=grip_point[0],
+            pos_y=grip_point[1],
+            pos_z=grip_point[2],
+            quat_x=x,
+            quat_y=y,
+            quat_z=z,
+            quat_w=w,
+            reference_frame=world.root,
         )
 
     def close_on_cable(self, *, gripper: DAiSyGripper) -> JointPositionList:
@@ -890,7 +901,7 @@ class DAiSyCableDemonstration:
         :param world: The world holding DAiSy.
         :return: The height of the top of DAiSy's table, in metres.
         """
-        table = world.get_body_by_name(DAiSyCableBody.TABLE)
+        table = world.get_body_by_name(name=DAiSyCableBody.TABLE)
         return (
             table.collision.bounding_box_collection_in_frame(reference_frame=world.root)
             .bounding_box()

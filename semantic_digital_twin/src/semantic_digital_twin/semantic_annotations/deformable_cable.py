@@ -334,18 +334,20 @@ class DeformableCable(SemanticAnnotation):
                         )
                     )
                 body = Body(
-                    name=PrefixedName(f"{name.name}_node_{index}", name.prefix),
-                    visual=ShapeCollection(shapes),
+                    name=PrefixedName(
+                        name=f"{name.name}_node_{index}", prefix=name.prefix
+                    ),
+                    visual=ShapeCollection(shapes=shapes),
                 )
-                body.add_simulator_property(GravityCompensation())
-                world.add_body(body)
+                body.add_simulator_property(simulator_property=GravityCompensation())
+                world.add_body(body=body)
                 world.add_connection(
-                    Connection6DoF.create_with_dofs(
+                    connection=Connection6DoF.create_with_dofs(
                         world=world, parent=root, child=body
                     )
                 )
                 cable.node_bodies.append(body)
-            world.add_semantic_annotation(cable)
+            world.add_semantic_annotation(semantic_annotation=cable)
             cable.move_nodes_to(positions=corners)
         return cable
 
@@ -389,9 +391,9 @@ class DeformableCable(SemanticAnnotation):
         return Polyline(
             corners=numpy.array(
                 [
-                    self._world.compute_forward_kinematics_np(self._world.root, body)[
-                        :3, 3
-                    ]
+                    self._world.compute_forward_kinematics_np(
+                        root=self._world.root, tip=body
+                    )[:3, 3]
                     for body in self.node_bodies
                 ]
             )

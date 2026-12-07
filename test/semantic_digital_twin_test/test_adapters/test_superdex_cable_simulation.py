@@ -112,14 +112,16 @@ def build_cable_scene(
     """
     world = World()
     with world.modify_world():
-        root = Body(name=PrefixedName("root"))
-        world.add_body(root)
+        root = Body(name=PrefixedName(name="root"))
+        world.add_body(body=root)
         table = Body(
-            name=PrefixedName("table"),
-            collision=ShapeCollection([Box(scale=Scale(1, 1, table_thickness))]),
+            name=PrefixedName(name="table"),
+            collision=ShapeCollection(
+                shapes=[Box(scale=Scale(x=1, y=1, z=table_thickness))]
+            ),
         )
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=root,
                 child=table,
                 parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
@@ -130,17 +132,19 @@ def build_cable_scene(
         finger_connections = []
         for name in ("left_finger", "right_finger"):
             finger = Body(
-                name=PrefixedName(name),
-                collision=ShapeCollection([Box(scale=Scale(0.02, 0.008, 0.03))]),
+                name=PrefixedName(name=name),
+                collision=ShapeCollection(
+                    shapes=[Box(scale=Scale(x=0.02, y=0.008, z=0.03))]
+                ),
             )
             connection = Connection6DoF.create_with_dofs(
                 world=world, parent=root, child=finger
             )
-            world.add_connection(connection)
+            world.add_connection(connection=connection)
             finger_connections.append(connection)
         cable = DeformableCable.along_polyline(
             world=world,
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             polyline=[
                 Point3Dimensional(*end, reference_frame=root) for end in cable_ends
             ],

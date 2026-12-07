@@ -94,7 +94,7 @@ class KinematicBodyPoses(BodyPoses):
     """
 
     def world_T_body(self, *, body: Body) -> NDArray[numpy.float64]:
-        return self.world.compute_forward_kinematics_np(self.world.root, body)
+        return self.world.compute_forward_kinematics_np(root=self.world.root, tip=body)
 
 
 @dataclass(kw_only=True)
@@ -352,8 +352,12 @@ class SimulatedCollider:
         :return: The collider.
         """
         world = body._world
-        body_T_shape = world.transform(shape.origin, body).to_np()
-        contact_parameters = shape.get_simulator_property_of_type(ContactParameters)
+        body_T_shape = world.transform(
+            spatial_object=shape.origin, target_frame=body
+        ).to_np()
+        contact_parameters = shape.get_simulator_property_of_type(
+            property_type=ContactParameters
+        )
         friction = (
             contact_parameters.friction
             if contact_parameters is not None
@@ -554,7 +558,9 @@ class SuperdexCableSimulation:
             superdex_physics.initialize(num_worker_threads=self.worker_threads)
         self.scene = superdex_physics.create_scene(str(self.world.name))
         self.scene.set_gravity([0.0, 0.0, -self.gravitational_acceleration])
-        for cable in self.world.get_semantic_annotations_by_type(DeformableCable):
+        for cable in self.world.get_semantic_annotations_by_type(
+            semantic_annotation_type=DeformableCable
+        ):
             self._add_cable(cable=cable)
         for body in self.colliding_bodies:
             self._add_colliders_of(body=body)
