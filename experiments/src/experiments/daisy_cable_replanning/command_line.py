@@ -30,6 +30,7 @@ from experiments.daisy_cable_replanning.trials import (
     CableDemoExperiment,
     CableDemoTrial,
     Command,
+    TaskVariation,
     TrialFiles,
     TrialOption,
     TrialRecording,
@@ -53,6 +54,7 @@ def run_from_command_line() -> None:
                 trials=arguments.trials,
                 first_seed=arguments.first_seed,
                 workers=arguments.workers,
+                task_variation=arguments.task_variation,
                 illegal_joint_states=arguments.illegal_joint_states,
                 collision_avoidance=arguments.collision_avoidance,
                 replans_on_stagnation=arguments.replans_on_stagnation,
@@ -137,6 +139,7 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         number=arguments.number,
         seed=arguments.seed,
         files=TrialFiles(directory=arguments.directory, number=arguments.number),
+        task_variation=arguments.task_variation,
         illegal_joint_states=arguments.illegal_joint_states,
         video=arguments.video,
         collision_avoidance=arguments.collision_avoidance,
@@ -337,6 +340,15 @@ def _parser() -> ArgumentParser:
         TrialOption.ILLEGAL_JOINT_STATES, type=Path, nargs="+", default=[]
     )
     trial.add_argument(TrialOption.VIDEO, type=Path, default=None)
+    for command in (record, replan, trial):
+        command.add_argument(
+            TrialOption.TASK_VARIATION,
+            type=TaskVariation,
+            choices=list(TaskVariation),
+            default=TaskVariation.POST_PLACEMENT,
+            help="how far the trials vary the task around the nominal demo "
+            f"(default: {TaskVariation.POST_PLACEMENT})",
+        )
     trial.add_argument(
         TrialOption.RECORD,
         dest="records",

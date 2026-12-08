@@ -20,6 +20,7 @@ from experiments.daisy_cable_replanning.collisions import (
     CollisionKind,
     IllegalJointStateDatabase,
 )
+from experiments.daisy_cable_replanning.command_line import _parser, _trial
 from experiments.daisy_cable_replanning.exceptions import NoValidGoalConfiguration
 from experiments.daisy_cable_replanning.replanning import (
     GoalConfigurationSampler,
@@ -29,16 +30,18 @@ from experiments.daisy_cable_replanning.replanning import (
 )
 from experiments.daisy_cable_replanning.trials import (
     CableDemoTrial,
+    Command,
+    TaskVariation,
     TrialFiles,
     TrialNoise,
 )
+from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.robots.griplink_gripper import GriplinkFlexConfiguration
 from semantic_digital_twin.robots.robot_parts import EndEffector
 from semantic_digital_twin.semantic_annotations.cable import Cable
-from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
-from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.world import World
 
 from ...plan_running import expand, robot_extensions
@@ -376,7 +379,9 @@ def test_trial_noise_moves_only_the_post():
     layout = DemoScript.daisy_cable_demo().load().CableWorkcellLayout()
     noise = TrialNoise()
 
-    perturbed = noise.perturbed_layout(layout, np.random.default_rng(0))
+    perturbed = noise.perturbed_layout(
+        layout=layout, random_generator=np.random.default_rng(0)
+    )
 
     assert perturbed.post_x != layout.post_x
     assert abs(perturbed.post_x - layout.post_x) <= noise.post_position
@@ -385,6 +390,64 @@ def test_trial_noise_moves_only_the_post():
     assert replace(perturbed, post_x=0, post_y=0, post_yaw=0) == replace(
         layout, post_x=0, post_y=0, post_yaw=0
     )
+
+
+def test_wide_variation_varies_post_hanger_and_cable_within_their_bounds():
+    """
+    Every varied value stays within its bound, and the post lands where the default
+    variation puts it for the same seed.
+    """
+    layout = DemoScript.daisy_cable_demo().load().CableWorkcellLayout()
+    noise = TaskVariation.WIDE.noise
+
+    perturbed = noise.perturbed_layout(
+        layout=layout, random_generator=np.random.default_rng(0)
+    )
+    post_only = TaskVariation.POST_PLACEMENT.noise.perturbed_layout(
+        layout=layout, random_generator=np.random.default_rng(0)
+    )
+
+    deviations = {
+        noise.post_position: [
+            perturbed.post_x - layout.post_x,
+            perturbed.post_y - layout.post_y,
+        ],
+        noise.post_yaw: [perturbed.post_yaw - layout.post_yaw],
+        noise.hanger_height: [
+            perturbed.hanger_height_on_post - layout.hanger_height_on_post
+        ],
+        noise.hanger_distance: [
+            perturbed.hanger_distance_from_post - layout.hanger_distance_from_post
+        ],
+        noise.cable_length: [perturbed.cable_length - layout.cable_length],
+    }
+    for bound, values in deviations.items():
+        for value in values:
+            assert 0 < abs(value) <= bound
+    shift_ratio = (perturbed.post_x - layout.post_x) / (
+        post_only.post_x - layout.post_x
+    )
+    assert shift_ratio == pytest.approx(
+        noise.post_position / TaskVariation.POST_PLACEMENT.noise.post_position
+    )
+
+
+def test_trial_command_line_carries_the_task_variation(tmp_path: Path):
+    """
+    The trial's process varies the task as the trial does.
+    """
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        task_variation=TaskVariation.WIDE,
+    )
+
+    arguments = _parser().parse_args(
+        trial.command_line[trial.command_line.index(Command.TRIAL) :]
+    )
+
+    assert _trial(arguments).task_variation == TaskVariation.WIDE
 
 
 def test_planner_leaves_a_cable_unchecked(parked_daisy_world: World):

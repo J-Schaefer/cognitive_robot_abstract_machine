@@ -289,6 +289,12 @@ post is shifted by up to `post_position` = 3 cm in x and y, and rotated by up to
 `post_yaw` = 0.05 rad. Everything that depends on the hanger's pose moves with it.
 Every trial starts with both arms parked.
 
+`--task-variation wide` (`TaskVariation.WIDE`, for `record`, `replan` and `trial`)
+widens this. The post shifts by up to 6 cm and turns by up to 0.15 rad. The hanger
+moves by up to 3 cm along the post and 1 cm away from it, and the cable is up to 5 cm
+longer or shorter. The post is drawn first, so a seed places it in the same direction
+under both variations. Series 19 runs it on 1000 seeds.
+
 ## Parameters (`ReplanningParameters`)
 
 | parameter | value | meaning |

@@ -145,6 +145,7 @@ class TrialOption(StrEnum):
     TURN_WITH_COLLISION_AVOIDANCE = "--turn-with-collision-avoidance"
     STALL_WAITS_FOR_JOINTS = "--stall-waits-for-joints"
     JOINT_STANDSTILL_VELOCITY = "--joint-standstill-velocity"
+    TASK_VARIATION = "--task-variation"
     VIDEO = "--video"
     RECORD = "--record"
     TICKS_PER_SAMPLE = "--ticks-per-sample"
@@ -163,10 +164,11 @@ class TrialAttributeName(StrEnum):
 # %% noise
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class TrialNoise:
     """
-    How far each trial deviates from the nominal cable demo.
+    How far each trial deviates from the nominal cable demo; every deviation is drawn
+    uniformly between minus and plus its bound.
     """
 
     post_position: float = 0.03
@@ -179,22 +181,82 @@ class TrialNoise:
     Largest rotation of the cable post about the vertical, in radians.
     """
 
+    hanger_height: float = 0.0
+    """
+    Largest shift of the hanger along the post, in metres.
+    """
+
+    hanger_distance: float = 0.0
+    """
+    Largest change of the hanger's distance from the post axis, in metres.
+    """
+
+    cable_length: float = 0.0
+    """
+    Largest change of the cable's length, in metres.
+    """
+
     def perturbed_layout(
-        self, layout: CableWorkcellLayout, random_generator: np.random.Generator
+        self, *, layout: CableWorkcellLayout, random_generator: np.random.Generator
     ) -> CableWorkcellLayout:
         """
-        :return: The layout with the post shifted and rotated by uniform noise.
+        :return: The layout with the post shifted and rotated, and the hanger and the
+            cable changed, by uniform noise; the post is drawn first, so a trial of the
+            same seed places the post the same with every bound of the rest.
         """
         shift_x, shift_y = random_generator.uniform(
             -self.post_position, self.post_position, size=2
+        )
+        post_yaw = layout.post_yaw + random_generator.uniform(
+            -self.post_yaw, self.post_yaw
         )
         return replace(
             layout,
             post_x=layout.post_x + shift_x,
             post_y=layout.post_y + shift_y,
-            post_yaw=layout.post_yaw
-            + random_generator.uniform(-self.post_yaw, self.post_yaw),
+            post_yaw=post_yaw,
+            hanger_height_on_post=layout.hanger_height_on_post
+            + random_generator.uniform(-self.hanger_height, self.hanger_height),
+            hanger_distance_from_post=layout.hanger_distance_from_post
+            + random_generator.uniform(-self.hanger_distance, self.hanger_distance),
+            cable_length=layout.cable_length
+            + random_generator.uniform(-self.cable_length, self.cable_length),
         )
+
+
+class TaskVariation(StrEnum):
+    """
+    How widely the trials vary the task around the nominal cable demo.
+    """
+
+    POST_PLACEMENT = "post-placement"
+    """
+    The post shifts by up to 3 cm and turns by up to 0.05 rad; the rest is nominal.
+    """
+
+    WIDE = "wide"
+    """
+    The post shifts by up to 6 cm and turns by up to 0.15 rad, the hanger moves by up
+    to 3 cm along the post and 1 cm away from it, and the cable is up to 5 cm longer or
+    shorter.
+    """
+
+    @property
+    def noise(self) -> TrialNoise:
+        """
+        :return: The bounds of the deviations of this variation.
+        """
+        match self:
+            case TaskVariation.POST_PLACEMENT:
+                return TrialNoise()
+            case TaskVariation.WIDE:
+                return TrialNoise(
+                    post_position=0.06,
+                    post_yaw=0.15,
+                    hanger_height=0.03,
+                    hanger_distance=0.01,
+                    cable_length=0.05,
+                )
 
 
 # %% recording
@@ -330,7 +392,7 @@ class CableDemoTrial:
     The files the trial writes.
     """
 
-    noise: TrialNoise = field(default_factory=TrialNoise)
+    task_variation: TaskVariation = TaskVariation.POST_PLACEMENT
     """
     How far the trial deviates from the nominal demo.
     """
@@ -418,6 +480,8 @@ class CableDemoTrial:
                 TrialOption.ILLEGAL_JOINT_STATES,
                 *(str(path) for path in self.illegal_joint_states),
             ]
+        if self.task_variation is not TaskVariation.POST_PLACEMENT:
+            arguments += [TrialOption.TASK_VARIATION, self.task_variation]
         if self.video is not None:
             arguments += [TrialOption.VIDEO, str(self.video)]
         if self.collision_avoidance:
@@ -526,8 +590,8 @@ class CableDemoTrial:
             joint_names=IllegalJointStateDatabase.for_daisy_arms().joint_names,
         )
         demo = DemoScript.daisy_cable_demo().load()
-        layout = self.noise.perturbed_layout(
-            demo.CableWorkcellLayout(), random_generator
+        layout = self.task_variation.noise.perturbed_layout(
+            layout=demo.CableWorkcellLayout(), random_generator=random_generator
         )
         workcell = demo.CableWorkcell.find_or_add_to(world, robot, layout)
         transformations = self._plan_transformations(motion_tracker)
@@ -803,6 +867,11 @@ class CableDemoExperiment:
     How many trials run at the same time.
     """
 
+    task_variation: TaskVariation = TaskVariation.POST_PLACEMENT
+    """
+    How far every trial deviates from the nominal demo.
+    """
+
     illegal_joint_states: list[Path] = field(default_factory=list)
     """
     Databases of illegal joint states the motions are replanned around; none to perform
@@ -897,6 +966,7 @@ class CableDemoExperiment:
                 number=number,
                 seed=self.first_seed + number,
                 files=TrialFiles(directory=trial_directory, number=number),
+                task_variation=self.task_variation,
                 illegal_joint_states=self.illegal_joint_states,
                 collision_avoidance=self.collision_avoidance,
                 replans_on_stagnation=self.replans_on_stagnation,
