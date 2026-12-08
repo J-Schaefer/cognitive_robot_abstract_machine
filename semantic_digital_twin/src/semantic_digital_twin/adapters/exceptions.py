@@ -83,3 +83,24 @@ class ScrewJointUnsupportedByMujocoError(UsageError):
             "export only connections whose screw axis behaves like a revolute or "
             "prismatic connection."
         )
+
+
+@dataclass(kw_only=True)
+class DegreeOfFreedomWithoutPositionServoError(UsageError):
+    """
+    Raised when a set point is commanded for a degree of freedom no position servo
+    drives.
+    """
+
+    degree_of_freedom_name: PrefixedName
+    """
+    The name of the degree of freedom that was commanded.
+    """
+
+    def error_message(self) -> str:
+        return f"No position servo drives '{self.degree_of_freedom_name}'."
+
+    def suggest_correction(self) -> str:
+        return (
+            "command only degrees of freedom that a position servo of the world drives."
+        )

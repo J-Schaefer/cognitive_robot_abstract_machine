@@ -60,7 +60,8 @@ class MujocoSuperdexSim(MujocoSim):
     Only the stepped simulation advances the cables: every
     :meth:`step_simulation` steps MuJoCo and then the cables over the same period. The
     cables push nothing back onto the rigid bodies; MuJoCo shows a cable through the
-    visual shapes of its node bodies, which follow the world's state.
+    visual shapes of its node bodies, which follow the world's state and are never taken
+    back from MuJoCo.
     """
 
     cable_simulation: SuperdexCableSimulation
@@ -98,20 +99,28 @@ class MujocoSuperdexSim(MujocoSim):
             colliding_bodies=colliding_bodies,
             body_poses=MujocoBodyPoses(simulator=self.simulator),
         )
+        self.synchronizer.connections_moved_elsewhere = {
+            node_body.parent_connection
+            for simulated_cable in self.cable_simulation.cables
+            for node_body in simulated_cable.cable.node_bodies
+        }
 
     def start_stepped_simulation(self) -> None:
         """
         Start the simulation as :meth:`MujocoSim.start_stepped_simulation` does, with
-        the body poses the cables see computed for the state it starts in.
+        the body poses the cables see computed for the state it starts in, and the world
+        taking in the rigid bodies once per :meth:`step_simulation` only.
         """
         super().start_stepped_simulation()
+        self.synchronizer.sync_rate_hz = 0
         mujoco.mj_forward(self.simulator._mj_model, self.simulator._mj_data)
 
     @called_positionally
     def step_simulation(self, *, duration: timedelta) -> None:
         """
-        Advance the rigid bodies as :meth:`MujocoSim.step_simulation` does, then the
-        cables over the same period.
+        Advance the rigid bodies as :meth:`MujocoSim.step_simulation` does and the
+        cables over the same period, then have the world take in the rigid bodies.
         """
         super().step_simulation(duration=duration)
         self.cable_simulation.step(duration=duration)
+        self.synchronizer.read_simulation_state()

@@ -49,7 +49,10 @@ from scipy.spatial.transform import Rotation
 from trimesh.visual import TextureVisuals
 from typing_extensions import Any, ClassVar, Generic, Iterator, TypeVar
 
-from semantic_digital_twin.adapters.exceptions import ScrewJointUnsupportedByMujocoError
+from semantic_digital_twin.adapters.exceptions import (
+    DegreeOfFreedomWithoutPositionServoError,
+    ScrewJointUnsupportedByMujocoError,
+)
 from semantic_digital_twin.callbacks.callback import (
     ModelChangeCallback,
     StateChangeCallback,
@@ -4387,6 +4390,12 @@ class MujocoSynchronizer(MultiSimSynchronizer):
     opposite extreme: sync on every call, with no throttling at all.
     """
 
+    connections_moved_elsewhere: set[Connection] = field(default_factory=set)
+    """
+    Connections whose child another simulation moves: the world's state still puts
+    them into MuJoCo, which shows them, but the world never takes them back from it.
+    """
+
     _last_sync_time: float = field(init=False, default=0.0, repr=False)
 
     _sent_controls: dict[str, float] = field(
@@ -4500,6 +4509,8 @@ class MujocoSynchronizer(MultiSimSynchronizer):
             mimic_qpos_addresses = self._mimic_qpos_addresses()
             for joint_backed in self._joint_backed_connections():
                 connection = joint_backed.connection
+                if connection in self.connections_moved_elsewhere:
+                    continue
                 match connection:
                     case Connection6DoF():
                         self._read_6dof_from_qpos(
@@ -4754,6 +4765,33 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         self._position_set_points.clear()
         self._command_actuators()
 
+    def command_position_servos(
+        self, *, set_points: dict[DegreeOfFreedom, float]
+    ) -> None:
+        """
+        Hand position servos these set points as they are, leaving the world's state
+        alone, so the world keeps showing where the physics has the joints.
+
+        :param set_points: The set point of each degree of freedom to command.
+        :raises DegreeOfFreedomWithoutPositionServoError: If no position servo drives
+            one of the degrees of freedom.
+        """
+        servoed = {
+            degree_of_freedom.id
+            for actuator in self._world.actuators
+            if isinstance(actuator, PositionServo)
+            for degree_of_freedom in actuator.dofs
+        }
+        for degree_of_freedom in set_points:
+            if degree_of_freedom.id not in servoed:
+                raise DegreeOfFreedomWithoutPositionServoError(
+                    degree_of_freedom_name=degree_of_freedom.name
+                )
+        with self.simulator._model_lock:
+            for degree_of_freedom, set_point in set_points.items():
+                self._position_set_points[degree_of_freedom.id] = set_point
+            self._command_actuators()
+
     @property
     def servo_commands(self) -> MujocoServoCommands:
         """
@@ -4846,25 +4884,8 @@ class MujocoSynchronizer(MultiSimSynchronizer):
 
     def _sim_to_world(self) -> None:
         """
-        Copy ``_mj_data.qpos`` back into ``world.state``.
-
-        Called by :meth:`physics_simulators.base_simulator.BaseSimulator.step`
-        on the physics thread after every ``mj_step``. Throttled to
-        ``sync_rate_hz`` wall-clock Hz. The sibling state-change callback is
-        paused across the write so our own ``notify_state_change`` does not
-        echo back into :meth:`_on_state_change`.
-
-        The whole pull runs under ``World._world_lock``. ``WorldState`` takes
-        that lock per accessor, so holding it only for the individual writes
-        would let a writer thread land in the middle of this pull: the pose it
-        just wrote gets overwritten here with the pre-write qpos values, and
-        the notification that would have pushed that pose into MuJoCo is
-        swallowed by the ``pause()`` below. The write is then lost without a
-        trace, because the closing ``update_previous_world_state`` rebases the
-        diff baseline onto what this pull just wrote. ``_world_lock`` is the
-        outermost lock in the codebase -- ``modify_world`` takes it before the
-        simulator's ``_model_lock`` -- so acquiring it here preserves that
-        order.
+        Do :meth:`read_simulation_state` after an ``mj_step``, at most
+        :attr:`sync_rate_hz` times per wall-clock second and never if it is zero or less.
         """
         if self.sync_rate_hz <= 0:
             return
@@ -4872,7 +4893,16 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         if now - self._last_sync_time < 1.0 / self.sync_rate_hz:
             return
         self._last_sync_time = now
+        self.read_simulation_state()
 
+    def read_simulation_state(self) -> None:
+        """
+        Copy ``_mj_data.qpos`` back into ``world.state`` now, regardless of
+        :attr:`sync_rate_hz`, without echoing the change back into the simulator.
+        """
+        # The whole pull holds the world lock, the outermost lock, so a write from
+        # another thread cannot land in the middle of it and be overwritten unnoticed
+        # by the stale qpos and the rebased diff baseline.
         with self._world._world_lock:
             self._state_callback.pause()
             try:
