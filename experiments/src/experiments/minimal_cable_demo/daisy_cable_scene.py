@@ -48,6 +48,10 @@ from physics_simulators.mujoco_simulator import (
     MujocoEnvironmentVariable,
 )
 from scipy.spatial.transform import Rotation
+from semantic_digital_twin.adapters.ros.tf_publisher import TfFrameNames, TFPublisher
+from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
+    VizMarkerPublisher,
+)
 from semantic_digital_twin.adapters.ros.world_fetcher import join_shared_world
 from semantic_digital_twin.adapters.superdex.mujoco_cable_simulation import (
     MujocoBodyPoses,
@@ -66,6 +70,7 @@ from semantic_digital_twin.semantic_annotations.deformable_cable import (
     RodStiffness,
 )
 from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 from semantic_digital_twin.world_description.geometry import Color
 from typing_extensions import Any, Self
 
@@ -355,6 +360,25 @@ class DAiSyCableDemonstration:
     lays the cable while :attr:`uses_running_giskard`.
     """
 
+    simulated_frame_prefix: str = "simulated/"
+    """
+    Put in front of the tf frame names of the simulated world while
+    :attr:`uses_running_giskard`, so RViz can show it next to the world Giskard serves.
+    """
+
+    simulated_marker_topic: str = "/simulated/viz_marker"
+    """
+    The topic the shapes of the simulated world are published on while
+    :attr:`uses_running_giskard`.
+    """
+
+    simulated_world_markers: VizMarkerPublisher | None = field(init=False, default=None)
+    """
+    What shows the simulated world, robot and cable as MuJoCo has them, in RViz;
+    ``None`` until :meth:`create_simulation` starts it while
+    :attr:`uses_running_giskard`.
+    """
+
     cable_length: float = 0.4
     """
     The length of the cable, in metres.
@@ -365,7 +389,7 @@ class DAiSyCableDemonstration:
     The radius of the cable, in metres.
     """
 
-    number_of_cable_segments: int = 20
+    number_of_cable_segments: int = 30
     """
     How many segments the cable is simulated with.
     """
@@ -375,10 +399,15 @@ class DAiSyCableDemonstration:
     What the cable is made of: its density, damping and friction.
     """
 
-    cable_stiffness: RodStiffness | None = None
+    cable_stiffness: RodStiffness | None = field(
+        default_factory=lambda: RodStiffness(
+            axial=1.0e2, bending=1.5e-5, torsional=1.0e-5
+        )
+    )
     """
     How strongly the cable resists stretching, bending and twisting; that of a solid rod
-    of :attr:`cable_material` if ``None``.
+    of :attr:`cable_material` if ``None``. By default it bends and twists about ten
+    times more easily than such a rod, as a stranded cable does.
     """
 
     finger_position_on_cable: float = 0.041
@@ -505,12 +534,17 @@ class DAiSyCableDemonstration:
         """
         :param world: The world holding DAiSy and the cable.
         :return: A new, started simulation of the world in which the cable touches the
-            table and the fingertips, recording :attr:`video` if there is one.
+            table and the fingertips, recording :attr:`video` if there is one, and
+            shown in RViz under :attr:`simulated_frame_prefix` while
+            :attr:`uses_running_giskard`.
         """
         if self.uses_running_giskard:
-            self._command_joint_positions(
+            joint_positions = self._robot_joint_positions(
                 world=world, positions=self.giskard_world.state.to_position_dict()
             )
+            for degree_of_freedom, position in joint_positions.items():
+                world.state[degree_of_freedom.id].position = position
+            world.notify_state_change()
         colliding_bodies = [
             world.get_body_by_name(name=name) for name in DAiSyCableBody
         ]
@@ -526,16 +560,24 @@ class DAiSyCableDemonstration:
                 headless=self.headless,
             )
         simulation.start_stepped_simulation()
-        if self.uses_running_giskard:
-            # The world holds the commands the servos follow, which the physics must
-            # not overwrite.
-            simulation.synchronizer.sync_rate_hz = 0
+        if self.ros_session is not None:
+            self.simulated_world_markers = VizMarkerPublisher(
+                node=self.ros_session.node,
+                _world=world,
+                topic_name=self.simulated_marker_topic,
+                tf_publisher=TFPublisher(
+                    node=self.ros_session.node,
+                    _world=world,
+                    frame_names=TfFrameNames(prefix=self.simulated_frame_prefix),
+                ),
+            )
         return simulation
 
     def tear_down(self, *, simulation: MujocoSuperdexSim) -> None:
         """
         Stop the simulation, write :attr:`video` if there is one, take the copy of the
-        cable out of :attr:`giskard_world` and leave the ROS session if one was started.
+        cable out of :attr:`giskard_world`, stop publishing the simulated world and
+        leave the ROS session if one was started.
 
         :param simulation: The running simulation.
         """
@@ -550,6 +592,10 @@ class DAiSyCableDemonstration:
                 for body in copy.node_bodies:
                     self.giskard_world.remove_branch_from_world(root=body)
             self.cable_mirror = None
+        if self.simulated_world_markers is not None:
+            self.simulated_world_markers.stop()
+            self.simulated_world_markers.tf_publisher.stop()
+            self.simulated_world_markers = None
         if self.ros_session is None:
             return
         self.ros_session.stop()
@@ -658,32 +704,32 @@ class DAiSyCableDemonstration:
                     for command in reversed(commands)
                     if command.time <= simulated_time
                 )
-                self._command_joint_positions(
-                    world=simulation.world, positions=command.positions
+                simulation.synchronizer.command_position_servos(
+                    set_points=self._robot_joint_positions(
+                        world=simulation.world, positions=command.positions
+                    )
                 )
                 simulation.step_simulation(duration=self.control_period)
             execution.result()
         executor.close()
 
     @staticmethod
-    def _command_joint_positions(
+    def _robot_joint_positions(
         *, world: World, positions: dict[PrefixedName, float]
-    ) -> None:
+    ) -> dict[DegreeOfFreedom, float]:
         """
-        Command the joints of DAiSy in a world; positions of other degrees of freedom,
-        such as those of the copy of the cable in :attr:`giskard_world`, are ignored.
-
-        :param world: The world whose robot's joints to command.
-        :param positions: The positions to command them to, by the name of their degree
-            of freedom.
+        :param world: The world holding DAiSy.
+        :param positions: Positions by the name of their degree of freedom.
+        :return: The positions of DAiSy's degrees of freedom in the world; those of
+            other degrees of freedom, such as of the copy of the cable in
+            :attr:`giskard_world`, are left out.
         """
         [daisy] = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)
-        for connection in daisy.connections:
-            for degree_of_freedom in connection.dofs:
-                world.state[degree_of_freedom.id].position = positions[
-                    degree_of_freedom.name
-                ]
-        world.notify_state_change()
+        return {
+            degree_of_freedom: positions[degree_of_freedom.name]
+            for connection in daisy.connections
+            for degree_of_freedom in connection.dofs
+        }
 
     def _running_giskard_executor(self, *, daisy: DAiSy) -> RealRobotPlanExecutor:
         """

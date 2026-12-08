@@ -79,10 +79,10 @@ class CablePickAndPlaceDemonstration(DAiSyCableDemonstration):
     How far above the table the gripper lifts the cable, in metres.
     """
 
-    settle_duration: timedelta = timedelta(seconds=0.5)
+    settle_duration: timedelta = timedelta(seconds=2)
     """
     How long the cable lies on the table before the robot reaches for it, and after it
-    was laid down.
+    was laid down; a flexible cable takes about this long to come to rest.
     """
 
     def run(self) -> PickAndPlaceOutcome:

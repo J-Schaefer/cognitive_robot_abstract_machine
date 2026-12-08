@@ -485,5 +485,10 @@ gripper, hands it to the other and drops it back onto the table (`demo`), and pi
 cable up from its table and lays it down elsewhere (`pick_and_place`). With
 `--running-giskard` either sends the robot's motions to a Giskard node already running,
 whose commanded joint positions the simulated robot replays, instead of controlling it
-with a Giskard in its own process. The cable is then also laid in the world that Giskard shares, and it follows the simulated cable there, so Giskard and RViz show it. Either records a video of the run with
-`--headless --video <file>.mp4`.
+with a Giskard in its own process. The cable is then also laid in the world that Giskard
+shares, and it follows the simulated cable there, so Giskard and RViz show it. Giskard
+moves its robot in real time, which the physics may be too slow to keep, so the robot
+Giskard shows runs ahead of the simulated one. The simulated world, robot and cable as
+MuJoCo has them, is published to tf under the prefix `simulated/` and its shapes on
+`/simulated/viz_marker`; add a MarkerArray display for that topic in RViz to see it.
+Either records a video of the run with `--headless --video <file>.mp4`.
