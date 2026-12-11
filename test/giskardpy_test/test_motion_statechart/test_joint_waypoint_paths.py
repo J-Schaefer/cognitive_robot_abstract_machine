@@ -162,6 +162,24 @@ def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World) -> None:
     assert closest_approach[-1] <= path.threshold
 
 
+def test_waypoint_path_skips_waypoints_already_reached(prismatic_bot2: World) -> None:
+    """
+    Waypoints the joints already hold, such as those of a standstill, cost no control
+    cycles: the joints head for the first waypoint they do not hold right away.
+    """
+    standstill = [np.zeros(2)] * 50
+    path = FixedWaypointPath(
+        connections=list(prismatic_bot2.connections),
+        waypoints=[*standstill, np.array([0.4, 0.4])],
+    )
+    path.success_condition = path.observes_true
+    executor = _compile(prismatic_bot2, path)
+    executor.tick()
+    executor.tick()
+
+    assert not np.array_equal(path.connection_positions, standstill[0])
+
+
 def test_waypoint_path_plans_from_where_it_starts(prismatic_bot2: World) -> None:
     """
     A waypoint path plans from where the joints are once it starts.

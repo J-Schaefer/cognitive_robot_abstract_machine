@@ -243,18 +243,20 @@ class JointWaypointPath(JointPositionList, HasConnectionsParameter, ABC):
 
     def on_tick(self) -> None:
         """
-        Differs from :meth:`~cramph.node.StatechartNode.on_tick` in aiming at the next
-        waypoint once the current one before the last is passed.
+        Differs from :meth:`~cramph.node.StatechartNode.on_tick` in aiming at the first
+        waypoint not yet passed, skipping every passed one before the last at once.
         """
-        if self._aimed_waypoint_index == len(self._waypoints) - 1:
-            return
-        waypoint = self._waypoints[self._aimed_waypoint_index]
-        if (
-            np.max(np.abs(self.connection_positions - waypoint))
+        positions = self.connection_positions
+        first_not_passed = self._aimed_waypoint_index
+        while first_not_passed < len(self._waypoints) - 1 and (
+            np.max(np.abs(positions - self._waypoints[first_not_passed]))
             <= self.waypoint_threshold
         ):
-            self._aimed_waypoint_index += 1
-            self._aim_at_waypoint()
+            first_not_passed += 1
+        if first_not_passed == self._aimed_waypoint_index:
+            return
+        self._aimed_waypoint_index = first_not_passed
+        self._aim_at_waypoint()
 
     def _aim_at_waypoint(self) -> None:
         """
