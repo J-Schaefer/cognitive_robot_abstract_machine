@@ -30,7 +30,5 @@ class FixedWaypointPath(JointWaypointPath):
     """
 
     def plan_waypoints(self) -> list[np.ndarray]:
-        self.planned_from = np.array(
-            [connection.position for connection in self.connections]
-        )
+        self.planned_from = self.connection_positions
         return self.waypoints

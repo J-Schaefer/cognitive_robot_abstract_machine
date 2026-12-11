@@ -16,6 +16,7 @@ from giskardpy.motion_statechart.graph_node import MotionNodeArtifacts, Task
 from giskardpy.motion_statechart.graph_node import ConvergingTask
 from giskardpy.motion_statechart.monitors.joint_monitors import RecentJointStates
 from giskardpy.motion_statechart.mixins import (
+    HasConnectionsParameter,
     HasCruiseVelocityParameter,
     HasMaxJointVelocityParameter,
     HasGoalStateParameter,
@@ -92,17 +93,12 @@ class JointPositionList(
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class JointVelocityLimit(Task, HasMaxJointVelocityParameter):
+class JointVelocityLimit(Task, HasMaxJointVelocityParameter, HasConnectionsParameter):
     """
     Limits the velocity of a set of joints to a maximum value.
 
     Unlike a cruise velocity, which sets how fast a goal is approached, the limit holds
     whatever moves the joints.
-    """
-
-    connections: list[ActiveConnection1DOF]
-    """
-    The joints whose velocity is constrained.
     """
 
     max_joint_velocity: float = 0.1
@@ -146,18 +142,16 @@ class JointVelocityLimit(Task, HasMaxJointVelocityParameter):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class JointWaypointPath(JointPositionList, ABC):
+class JointWaypointPath(JointPositionList, HasConnectionsParameter, ABC):
     """
     Moves a group of connections through waypoints that are planned only once the task
     starts, from wherever the connections are at that moment.
 
     The error is the distance still to cover along the waypoints, so moving along the
     path counts as approaching the goal.
-    """
 
-    connections: list[ActiveConnection1DOF]
-    """
-    The connections moved along the waypoints.
+    .. note:: Unlike :class:`JointPositionList`, it takes no :attr:`goal_state`: the
+        goal is the waypoint aimed at, set while the task runs.
     """
 
     waypoint_threshold: float = 0.05
@@ -177,8 +171,8 @@ class JointWaypointPath(JointPositionList, ABC):
 
     _remaining_path_length: sm.FloatVariable = field(init=False, repr=False)
     """
-    The length of the path behind the waypoint currently aimed at, measured as the sum
-    of the largest position differences between consecutive waypoints.
+    The length of the path behind the waypoint currently aimed at, in the metric of the
+    error.
     """
 
     _waypoints: list[np.ndarray] = field(init=False, default_factory=list, repr=False)
@@ -186,7 +180,7 @@ class JointWaypointPath(JointPositionList, ABC):
     The waypoints planned when the task started.
     """
 
-    _next_waypoint: int = field(init=False, default=0, repr=False)
+    _aimed_waypoint_index: int = field(init=False, default=0, repr=False)
     """
     Index of the waypoint currently aimed at.
     """
@@ -244,28 +238,30 @@ class JointWaypointPath(JointPositionList, ABC):
         waypoints and aiming at the first one.
         """
         self._waypoints = self.plan_waypoints()
-        self._next_waypoint = 0
-        self._aim_at_next_waypoint()
+        self._aimed_waypoint_index = 0
+        self._aim_at_waypoint()
 
     def on_tick(self) -> None:
         """
         Differs from :meth:`~cramph.node.StatechartNode.on_tick` in aiming at the next
         waypoint once the current one before the last is passed.
         """
-        if self._next_waypoint == len(self._waypoints) - 1:
+        if self._aimed_waypoint_index == len(self._waypoints) - 1:
             return
-        positions = np.array([connection.position for connection in self.connections])
-        waypoint = self._waypoints[self._next_waypoint]
-        if np.max(np.abs(positions - waypoint)) <= self.waypoint_threshold:
-            self._next_waypoint += 1
-            self._aim_at_next_waypoint()
+        waypoint = self._waypoints[self._aimed_waypoint_index]
+        if (
+            np.max(np.abs(self.connection_positions - waypoint))
+            <= self.waypoint_threshold
+        ):
+            self._aimed_waypoint_index += 1
+            self._aim_at_waypoint()
 
-    def _aim_at_next_waypoint(self) -> None:
+    def _aim_at_waypoint(self) -> None:
         """
         Set the goal to the waypoint currently aimed at and the remaining path length to
         the length of the path behind it.
         """
-        remaining = self._waypoints[self._next_waypoint :]
+        remaining = self._waypoints[self._aimed_waypoint_index :]
         remaining_length = sum(
             float(np.max(np.abs(later - earlier)))
             for earlier, later in zip(remaining, remaining[1:])
@@ -281,29 +277,33 @@ class JointWaypointPath(JointPositionList, ABC):
 @dataclass(eq=False, repr=False, kw_only=True)
 class RetraceRecentJointStates(JointWaypointPath):
     """
-    Moves the connections a :class:`RecentJointStates` monitor watches back through the
-    positions it remembered, the latest first, to the earliest one.
+    Moves the connections :attr:`recent_joint_states` watches back through the positions
+    it remembered, the latest first, to the earliest one.
 
     The waypoints are one control cycle apart, so the connections follow the path they
     came within :attr:`waypoint_threshold`.
+
+    .. note:: Unlike :class:`JointWaypointPath`, it takes no :attr:`connections`: they
+        are those :attr:`recent_joint_states` watches.
     """
 
-    monitor: RecentJointStates
+    recent_joint_states: RecentJointStates
     """
-    The monitor that remembers the positions.
+    The monitor that remembers the positions retraced.
     """
 
     connections: list[ActiveConnection1DOF] = field(init=False)
     """
-    The connections the monitor watches.
+    The connections :attr:`recent_joint_states` watches.
     """
 
     def __post_init__(self) -> None:
         """
-        Take the connections from the monitor before creating the goal variables.
+        Take the connections from :attr:`recent_joint_states` before creating the goal
+        variables.
         """
-        self.connections = self.monitor.connections
+        self.connections = self.recent_joint_states.connections
         super().__post_init__()
 
     def plan_waypoints(self) -> list[np.ndarray]:
-        return list(reversed(self.monitor.states))
+        return list(reversed(self.recent_joint_states.states))

@@ -104,7 +104,9 @@ class RetraceAndDetourBeforeStuckReach(SequentialInsertion[StoppedWhenTrue]):
             Sequence(
                 name="retrace and detour",
                 nodes=[
-                    RetraceRecentJointStates(name="retrace", monitor=self.recorder),
+                    RetraceRecentJointStates(
+                        name="retrace", recent_joint_states=self.recorder
+                    ),
                     CartesianPose(
                         name="above the target",
                         kinematic_chain=self.kinematic_chain,

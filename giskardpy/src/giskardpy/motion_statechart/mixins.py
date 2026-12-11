@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from giskardpy.motion_statechart.binding_policy import GoalBindingPolicy
 from giskardpy.motion_statechart.cruise_velocities import DefaultCruiseVelocity
 from giskardpy.motion_statechart.weights import DefaultWeights
@@ -20,6 +22,7 @@ from krrood_spatial_math.spatial_types import (
 )
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
+from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
@@ -140,6 +143,25 @@ class HasGoalStateParameter(HasGoal, ParameterMixin):
     """
     The position each joint is moved to.
     """
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class HasConnectionsParameter(ParameterMixin):
+    """
+    A node acting on a fixed group of connections, reading their positions together.
+    """
+
+    connections: list[ActiveConnection1DOF]
+    """
+    The connections this node acts on.
+    """
+
+    @property
+    def connection_positions(self) -> np.ndarray:
+        """
+        The positions :attr:`connections` are at now, in their order.
+        """
+        return np.array([connection.position for connection in self.connections])
 
 
 @dataclass(eq=False, repr=False, kw_only=True)

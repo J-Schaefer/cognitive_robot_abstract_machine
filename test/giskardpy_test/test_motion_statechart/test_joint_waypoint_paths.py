@@ -15,6 +15,7 @@ from cramph.monitors import CountTicks
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
+from giskardpy.motion_statechart.mixins import HasConnectionsParameter
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.monitors.joint_monitors import RecentJointStates
 from giskardpy.motion_statechart.tasks.joint_tasks import (
@@ -73,24 +74,22 @@ def _corner_path(world: World) -> FixedWaypointPath:
 
 
 def _positions_per_control_cycle(
-    executor: StatechartExecutor, path
+    executor: StatechartExecutor, path: HasConnectionsParameter
 ) -> list[np.ndarray]:
     """
     :return: The positions of the path's connections before the first and after every
         control cycle until the motion ends.
     """
-    visited = [np.array([connection.position for connection in path.connections])]
+    visited = [path.connection_positions]
     while not executor.statechart.is_ended():
         executor.tick()
-        visited.append(
-            np.array([connection.position for connection in path.connections])
-        )
+        visited.append(path.connection_positions)
     return visited
 
 
 def test_recent_joint_states_keep_the_positions_of_the_last_control_cycles(
     prismatic_bot2: World,
-):
+) -> None:
     """
     The recorder holds the positions of exactly its last control cycles, in order.
     """
@@ -100,20 +99,21 @@ def test_recent_joint_states_keep_the_positions_of_the_last_control_cycles(
     motion.success_condition = motion.observes_true
     visited = _positions_per_control_cycle(_compile(prismatic_bot2, motion), path)
 
-    assert len(recorder.states) == recorder.control_cycles
+    cycles = recorder.control_cycles
+    assert len(recorder.states) == cycles
     assert any(
-        np.array_equal(np.array(recorder.states), np.array(visited[end - 10 : end]))
-        for end in range(10, len(visited) + 1)
+        np.array_equal(np.array(recorder.states), np.array(visited[end - cycles : end]))
+        for end in range(cycles, len(visited) + 1)
     )
 
 
-def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World):
+def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World) -> None:
     """
     Retracing stays on the recorded path around a corner and ends at its oldest state.
     """
     path = _corner_path(prismatic_bot2)
     recorder = RecentJointStates(connections=path.connections, control_cycles=1000)
-    retrace = RetraceRecentJointStates(monitor=recorder)
+    retrace = RetraceRecentJointStates(recent_joint_states=recorder)
     trip = CountTicks(ticks=25, name="trip")
     goal = _stopped_then(
         trip, Parallel(nodes=[path, recorder], minimum_success=1), retrace
@@ -130,7 +130,9 @@ def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World):
     distance_to_recorded_path = [
         np.min(np.max(np.abs(recorded - positions), axis=1)) for positions in retraced
     ]
-    assert recorded[0][1] > 0.0
+    distances_to_corner = np.max(np.abs(recorded - path.waypoints[0]), axis=1)
+    assert np.min(distances_to_corner) <= path.waypoint_threshold
+    assert distances_to_corner[0] > path.waypoint_threshold
     assert max(distance_to_recorded_path) <= retrace.waypoint_threshold
     assert retraced[-1] == pytest.approx(recorder.states[0], abs=retrace.threshold)
 
@@ -138,7 +140,7 @@ def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World):
 # %% waypoint paths
 
 
-def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World):
+def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World) -> None:
     """
     A waypoint path comes close to every waypoint and reaches the last one.
     """
@@ -147,11 +149,7 @@ def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World):
         connections=list(prismatic_bot2.connections), waypoints=waypoints
     )
     path.success_condition = path.observes_true
-    executor = _compile(prismatic_bot2, path)
-    visited = []
-    while not executor.statechart.is_ended():
-        executor.tick()
-        visited.append([connection.position for connection in path.connections])
+    visited = _positions_per_control_cycle(_compile(prismatic_bot2, path), path)
 
     closest_approach = [
         np.min(np.max(np.abs(np.array(visited) - waypoint), axis=1))
@@ -164,7 +162,7 @@ def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World):
     assert closest_approach[-1] <= path.threshold
 
 
-def test_waypoint_path_plans_from_where_it_starts(prismatic_bot2: World):
+def test_waypoint_path_plans_from_where_it_starts(prismatic_bot2: World) -> None:
     """
     A waypoint path plans from where the joints are once it starts.
     """

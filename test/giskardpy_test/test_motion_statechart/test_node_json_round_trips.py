@@ -226,7 +226,7 @@ def _recorder_and_retrace(world: World) -> list[StatechartNode]:
     :return: A recorder of the first connection and the retrace of what it recorded.
     """
     recorder = RecentJointStates(connections=[_connection(world)])
-    return [recorder, RetraceRecentJointStates(monitor=recorder)]
+    return [recorder, RetraceRecentJointStates(recent_joint_states=recorder)]
 
 
 def _joint_goal(world: World) -> JointPositionList:

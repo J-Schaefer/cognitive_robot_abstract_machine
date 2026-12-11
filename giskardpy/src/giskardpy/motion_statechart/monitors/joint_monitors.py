@@ -16,7 +16,10 @@ from semantic_digital_twin.world_description.connections import (
 from cramph.data_types import ObservationStateValue
 from cramph.node import EndedByOwner
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
-from giskardpy.motion_statechart.mixins import HasThresholdParameter
+from giskardpy.motion_statechart.mixins import (
+    HasConnectionsParameter,
+    HasThresholdParameter,
+)
 from cramph.node import NodeArtifacts
 
 # %% joint monitors
@@ -59,15 +62,10 @@ class JointPositionReached(MotionStatechartNode, EndedByOwner, HasThresholdParam
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class RecentJointStates(EndedByOwner, MotionStatechartNode):
+class RecentJointStates(EndedByOwner, MotionStatechartNode, HasConnectionsParameter):
     """
     Remembers the positions the connections held in the last :attr:`control_cycles`
     control cycles while it runs; observes False throughout.
-    """
-
-    connections: list[ActiveConnection1DOF]
-    """
-    The connections whose positions are remembered.
     """
 
     control_cycles: int = 200
@@ -86,18 +84,12 @@ class RecentJointStates(EndedByOwner, MotionStatechartNode):
         Differs from :meth:`~cramph.node.StatechartNode.on_start` in remembering only
         the positions the connections start at.
         """
-        self.states = deque([self._current_positions()], maxlen=self.control_cycles)
+        self.states = deque([self.connection_positions], maxlen=self.control_cycles)
 
     def on_tick(self) -> ObservationStateValue:
         """
         Differs from :meth:`~cramph.node.StatechartNode.on_tick` in remembering the
         positions of this control cycle.
         """
-        self.states.append(self._current_positions())
+        self.states.append(self.connection_positions)
         return ObservationStateValue.FALSE
-
-    def _current_positions(self) -> np.ndarray:
-        """
-        :return: The positions :attr:`connections` are at.
-        """
-        return np.array([connection.position for connection in self.connections])
