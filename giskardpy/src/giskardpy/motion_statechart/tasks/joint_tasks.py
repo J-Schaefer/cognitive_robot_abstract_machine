@@ -180,6 +180,14 @@ class JointWaypointPath(JointPositionList, HasConnectionsParameter, ABC):
     The waypoints planned when the task started.
     """
 
+    _remaining_path_lengths: np.ndarray = field(
+        init=False, default_factory=lambda: np.zeros(0), repr=False
+    )
+    """
+    For each of :attr:`_waypoints`, the length of the path behind it, in the metric of
+    the error.
+    """
+
     _aimed_waypoint_index: int = field(init=False, default=0, repr=False)
     """
     Index of the waypoint currently aimed at.
@@ -238,6 +246,10 @@ class JointWaypointPath(JointPositionList, HasConnectionsParameter, ABC):
         waypoints and aiming at the first one.
         """
         self._waypoints = self.plan_waypoints()
+        segment_lengths = np.max(np.abs(np.diff(self._waypoints, axis=0)), axis=1)
+        self._remaining_path_lengths = np.append(
+            np.cumsum(segment_lengths[::-1])[::-1], 0.0
+        )
         self._aimed_waypoint_index = 0
         self._aim_at_waypoint()
 
@@ -263,16 +275,12 @@ class JointWaypointPath(JointPositionList, HasConnectionsParameter, ABC):
         Set the goal to the waypoint currently aimed at and the remaining path length to
         the length of the path behind it.
         """
-        remaining = self._waypoints[self._aimed_waypoint_index :]
-        remaining_length = sum(
-            float(np.max(np.abs(later - earlier)))
-            for earlier, later in zip(remaining, remaining[1:])
+        self.context.float_variable_data.set_value(
+            expression=self._goal, value=self._waypoints[self._aimed_waypoint_index]
         )
         self.context.float_variable_data.set_value(
-            expression=self._goal, value=remaining[0]
-        )
-        self.context.float_variable_data.set_value(
-            expression=self._remaining_path_length, value=remaining_length
+            expression=self._remaining_path_length,
+            value=self._remaining_path_lengths[self._aimed_waypoint_index],
         )
 
 
