@@ -29,7 +29,10 @@ from giskardpy.motion_statechart.monitors.joint_monitors import RecentJointState
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.joint_tasks import RetraceRecentJointStates
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
@@ -75,7 +78,7 @@ class RetraceAndDetourBeforeStuckReach(SequentialInsertion[StoppedWhenTrue]):
     The chain whose tip, the tool frame, is brought to the detour pose.
     """
 
-    detour_pose: Pose
+    detour_pose: Pose3Dimensional
     """
     Where the tool goes after retracing, before the reach runs again.
     """
@@ -90,13 +93,13 @@ class RetraceAndDetourBeforeStuckReach(SequentialInsertion[StoppedWhenTrue]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.BEFORE
 
-    def is_applicable(self, plan_node: StoppedWhenTrue) -> bool:
+    def is_applicable(self, *, plan_node: StoppedWhenTrue) -> bool:
         return True
 
-    def anchor(self, plan_node: StoppedWhenTrue) -> StatechartNode:
+    def anchor(self, *, plan_node: StoppedWhenTrue) -> StatechartNode:
         return plan_node
 
-    def nodes_to_insert(self, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
         return [
             Sequence(
                 name="retrace and detour",
@@ -138,9 +141,11 @@ class RetraceDemonstration(RobotDemonstration):
     On, since collision avoidance is what holds the reach back at the box.
     """
 
-    box_pose: HomogeneousTransformationMatrix = field(
-        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
-            0.55, 0.39, 0.829
+    box_pose: HomogeneousTransformationMatrix3Dimensional = field(
+        default_factory=lambda: (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=0.55, y=0.39, z=0.829
+            )
         )
     )
     """
@@ -148,22 +153,26 @@ class RetraceDemonstration(RobotDemonstration):
     parked right tool and the target.
     """
 
-    box_scale: Scale = field(default_factory=lambda: Scale(0.06, 0.6, 0.442))
+    box_scale: Scale = field(default_factory=lambda: Scale(x=0.06, y=0.6, z=0.442))
     """
     The size of the box.
     """
 
-    target_pose: HomogeneousTransformationMatrix = field(
-        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
-            0.75, 0.39, 0.95, roll=pi, yaw=-pi / 2
+    target_pose: HomogeneousTransformationMatrix3Dimensional = field(
+        default_factory=lambda: (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=0.75, y=0.39, z=0.95, roll=pi, yaw=-pi / 2
+            )
         )
     )
     """
     Where the right tool reaches to, beyond the box, pointing down.
     """
 
-    target_T_detour: HomogeneousTransformationMatrix = field(
-        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(z=0.15)
+    target_T_detour: HomogeneousTransformationMatrix3Dimensional = field(
+        default_factory=lambda: (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(z=0.15)
+        )
     )
     """
     Where the tool goes after retracing, relative to the target in the frame of the
@@ -208,30 +217,38 @@ class RetraceDemonstration(RobotDemonstration):
         in starting with the arms parked, since at zero they reach into the grippers.
         """
         world = super().build_simulated_world()
-        robot = world.get_semantic_annotations_by_type(self.used_robot)[0]
+        robot = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=self.used_robot
+        )[0]
         for arm in robot.all_arms:
-            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
+            arm.get_joint_state_by_type(state_type=StaticJointState.PARK).apply_to(
+                world=world
+            )
         return world
 
-    def is_scene_populated(self, world: World) -> bool:
-        return world.is_kinematic_structure_entity_in_world_by_name(SceneBody.BOX)
+    def is_scene_populated(self, *, world: World) -> bool:
+        return world.is_kinematic_structure_entity_in_world_by_name(name=SceneBody.BOX)
 
-    def populate_scene(self, world: World) -> None:
+    def populate_scene(self, *, world: World) -> None:
         """
         Put the box on the table.
         """
         BodySpecification.box(
-            SceneBody.BOX, self.box_scale, color=Color(0.8, 0.3, 0.1)
-        ).spawn(world, parent_T_self=self.box_pose)
+            name=SceneBody.BOX,
+            scale=self.box_scale,
+            color=Color.from_red_green_blue(red=0.8, green=0.3, blue=0.1),
+        ).spawn(world=world, parent_T_self=self.box_pose)
 
-    def build_context_extensions(self, world: World) -> list[ContextExtension]:
+    def build_context_extensions(self, *, world: World) -> list[ContextExtension]:
         return [
             RobotAccess(
-                robot=world.get_semantic_annotations_by_type(self.used_robot)[0]
+                robot=world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=self.used_robot
+                )[0]
             )
         ]
 
-    def build_statechart(self, context: StatechartContext) -> Statechart:
+    def build_statechart(self, *, context: StatechartContext) -> Statechart:
         """
         Park both arms, then reach past the box with the right tool, recovering once by
         retracing and detouring if the reach stalls.
@@ -289,11 +306,13 @@ class RetraceDemonstration(RobotDemonstration):
         return self.statechart
 
     @staticmethod
-    def _pose_in(*, world: World, root_T_pose: HomogeneousTransformationMatrix) -> Pose:
+    def _pose_in(
+        *, world: World, root_T_pose: HomogeneousTransformationMatrix3Dimensional
+    ) -> Pose3Dimensional:
         """
         :return: The pose the transformation moves the root of the world to.
         """
-        return HomogeneousTransformationMatrix(
+        return HomogeneousTransformationMatrix3Dimensional(
             data=root_T_pose.to_np(), reference_frame=world.root
         ).pose
 
@@ -324,9 +343,9 @@ def main() -> None:
     demonstration = RetraceDemonstration(used_robot=DAiSy)
     world = demonstration.run()
     demonstration.print_what_happened()
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     tool_position = world.compute_forward_kinematics_np(
-        world.root, robot.right_arm.end_effector.tool_frame
+        root=world.root, tip=robot.right_arm.end_effector.tool_frame
     )[:3, 3]
     distance = np.linalg.norm(tool_position - demonstration.target_pose.to_np()[:3, 3])
     print(f"The right tool ended {distance * 100:.1f} cm from its target.")
