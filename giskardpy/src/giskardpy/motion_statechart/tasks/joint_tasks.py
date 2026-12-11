@@ -206,8 +206,8 @@ class JointWaypointPath(JointPositionList, ABC):
             name=f"{self._node_id}/remaining_path_length"
         )
         self.goal_state = JointState.from_lists(
-            self.connections,
-            [self._goal[index] for index in range(len(self.connections))],
+            connections=self.connections,
+            targets=[self._goal[index] for index in range(len(self.connections))],
         )
 
     @abstractmethod

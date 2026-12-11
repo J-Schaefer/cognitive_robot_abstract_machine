@@ -9,7 +9,6 @@ import cv2
 import numpy as np
 import open3d
 import pytest
-
 from robokudo.annotators.image_cluster_extractor import ImageClusterExtractor
 from robokudo.cas import CAS
 from robokudo.exceptions import ImageContourMissing
@@ -21,8 +20,8 @@ def cluster_extractor() -> ImageClusterExtractor:
     """
     Provide an extractor with independent threshold and filtering parameters.
     """
-    descriptor = ImageClusterExtractor.Descriptor()
-    descriptor.parameters = descriptor.Parameters()
+    descriptor = ImageClusterExtractor.descriptor_type()
+    descriptor.parameters = descriptor.parameters_type()
     descriptor.parameters.outlier_removal = False
     descriptor.parameters.erosion_iterations = 0
     return ImageClusterExtractor(descriptor=descriptor)
@@ -51,8 +50,8 @@ def test_contour_selection_keeps_the_largest_outer_contour(
     cv2.rectangle(mask, (2, 2), (22, 22), 255, cv2.FILLED)
     cv2.rectangle(mask, (5, 5), (18, 18), 0, cv2.FILLED)
     cv2.rectangle(mask, (30, 2), (40, 12), 255, cv2.FILLED)
-    cluster_extractor.descriptor.parameters.contour_min_size = 50
-    cluster_extractor.descriptor.parameters.num_of_objects = 1
+    cluster_extractor.descriptor.parameters.contour_minimum_size = 50
+    cluster_extractor.descriptor.parameters.number_of_objects = 1
 
     contours = cluster_extractor._select_contours(color_mask=mask)
 
@@ -97,7 +96,7 @@ def test_cluster_annotation_requires_minimum_points(
     cluster_extractor.camera_intrinsics = open3d.camera.PinholeCameraIntrinsic(
         12, 12, 1.0, 1.0, 0.0, 0.0
     )
-    cluster_extractor.descriptor.parameters.min_points_threshold = minimum_points
+    cluster_extractor.descriptor.parameters.minimum_points_threshold = minimum_points
     contour = np.array([[[2, 2]], [[9, 2]], [[9, 9]], [[2, 9]]], dtype=np.int32)
     color_image = np.zeros((12, 12, 3), dtype=np.uint8)
 
@@ -108,3 +107,31 @@ def test_cluster_annotation_requires_minimum_points(
     assert len(clusters.point_clouds) == 1
     assert len(clusters.object_hypotheses) == annotation_count
     assert cas.annotations == clusters.object_hypotheses
+
+
+# %% Annotation source
+def test_renamed_extractor_hypotheses_name_its_class(
+    cluster_extractor: ImageClusterExtractor,
+    monkeypatch: pytest.MonkeyPatch,
+    renamed_annotator_name: str,
+) -> None:
+    """
+    Hypotheses from a renamed extractor record its class, not its instance name.
+    """
+    cas = CAS()
+    monkeypatch.setattr(cluster_extractor, "get_cas", lambda: cas)
+    cluster_extractor.name = renamed_annotator_name
+    cluster_extractor.depth = np.full((12, 12), 1000, dtype=np.uint16)
+    cluster_extractor.camera_intrinsics = open3d.camera.PinholeCameraIntrinsic(
+        12, 12, 1.0, 1.0, 0.0, 0.0
+    )
+    cluster_extractor.descriptor.parameters.min_points_threshold = 1
+    contour = np.array([[[2, 2]], [[9, 2]], [[9, 9]], [[2, 9]]], dtype=np.int32)
+    color_image = np.zeros((12, 12, 3), dtype=np.uint8)
+
+    clusters = cluster_extractor._extract_clusters(
+        resized_color=color_image, contours=[contour]
+    )
+
+    (hypothesis,) = clusters.object_hypotheses
+    assert hypothesis.source == ImageClusterExtractor.get_class_name()

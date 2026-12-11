@@ -1,41 +1,40 @@
 """
-Tests of the annotator helper utilities.
+Validate camera models, image access, masks, and annotation frame conversions.
 """
 
 from __future__ import annotations
 
 # %% Imports
-
 import copy
 
 import numpy as np
 import open3d
 import pytest
-
-from robokudo.types.cv import ColorToDepthRatio
 import robokudo.types.tf
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
+from krrood_spatial_math.spatial_types_2_dimensional import Point2Dimensional
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.pipeline import Pipeline
 from robokudo.types.annotation import PoseAnnotation
 from robokudo.types.camera import CameraObservation
+from robokudo.types.cv import ColorToDepthRatio
 from robokudo.types.scene import ObjectHypothesis
 from robokudo.utils.annotator_helper import (
+    draw_bounding_boxes_from_object_hypotheses,
+    get_camera_to_world_transform_matrix,
+    get_color_image,
+    get_world_to_camera_transform_matrix,
+    resize_mask,
+    scale_camera_intrinsics,
+    transform_cloud_from_camera_to_world,
+    transform_cloud_from_world_to_camera,
     transform_pose_from_camera_to_world,
     transform_pose_from_world_to_camera,
-    transform_cloud_from_world_to_camera,
-    transform_cloud_from_camera_to_world,
-    get_camera_to_world_transform_matrix,
-    get_world_to_camera_transform_matrix,
-    draw_bounding_boxes_from_object_hypotheses,
-    get_color_image,
-    scale_camera_intrinsics,
-    resize_mask,
-    generate_source_name,
 )
-from krrood_spatial_math.spatial_types import Point2
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.datastructures.camera_model import PinholeCameraModel
 from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -46,17 +45,17 @@ from semantic_digital_twin.world_description.world_entity import Body
 
 
 def _camera_observation(
-    world_T_camera: HomogeneousTransformationMatrix,
+    world_T_camera: HomogeneousTransformationMatrix3Dimensional,
 ) -> CameraObservation:
     model = PinholeCameraModel(
         image_resolution=CameraResolution(width=1024, height=1280),
         focal_length_x=1050.0,
         focal_length_y=1050.0,
-        principal_point=Point2(x=639.5, y=479.5),
+        principal_point=Point2Dimensional(x=639.5, y=479.5),
     )
     camera_body = Body(name=PrefixedName(name="camera"))
     world_frame = Body(name=PrefixedName(name="world"))
-    world_T_camera = HomogeneousTransformationMatrix(
+    world_T_camera = HomogeneousTransformationMatrix3Dimensional(
         data=world_T_camera,
         reference_frame=world_frame,
         child_frame=camera_body,
@@ -75,14 +74,13 @@ def _camera_observation(
 
 class TestUtilsAnnotatorHelper(object):
     """
-    Tests of transforming poses and clouds between camera and world, and of the image
-    helpers.
+    Check camera-dependent image operations and camera-to-world annotation transforms.
     """
 
     @pytest.fixture()
     def annotator_in_pipeline(self) -> BaseAnnotator:
         root = Pipeline("Sequence")
-        annotator = ImagePreprocessorAnnotator("1")
+        annotator = ImagePreprocessorAnnotator(name="1")
         root.add_child(annotator)
         return annotator
 
@@ -102,7 +100,7 @@ class TestUtilsAnnotatorHelper(object):
         cas = CAS()
 
         cas.camera_observation = _camera_observation(
-            HomogeneousTransformationMatrix.from_xyz_quaternion(
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
                 pos_x=0.0,
                 pos_y=0.0,
                 pos_z=0.0,
@@ -122,7 +120,7 @@ class TestUtilsAnnotatorHelper(object):
         cas = CAS()
 
         cas.camera_observation = _camera_observation(
-            HomogeneousTransformationMatrix.from_xyz_quaternion(
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
                 pos_x=2.6818742474793744,
                 pos_y=1.9778799779168073,
                 pos_z=0.9607137539544703,
@@ -564,7 +562,3 @@ class TestUtilsAnnotatorHelper(object):
         resized_mask = resize_mask(annotator_in_pipeline, mask)
 
         assert np.array_equal(mask, resized_mask)
-
-    def test_generate_source_name(self, annotator_in_pipeline: BaseAnnotator) -> None:
-        name = generate_source_name(annotator_in_pipeline)
-        assert name == type(annotator_in_pipeline).__name__

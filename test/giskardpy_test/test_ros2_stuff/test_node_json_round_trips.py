@@ -13,6 +13,7 @@ from control_msgs.action import ParallelGripperCommand
 from geometry_msgs.msg import WrenchStamped
 from griplink_interfaces.action import Flexgrip, Grip
 from nav2_msgs.action import NavigateToPose
+from pr2_controllers_msgs.action import Pr2GripperCommand
 from rclpy.action import ActionServer
 from rclpy.action.server import ServerGoalHandle
 from rclpy.node import Node
@@ -34,6 +35,9 @@ from giskardpy.motion_statechart.ros2_nodes.griplink import (
 from giskardpy.motion_statechart.ros2_nodes.action_servers import (
     NavigateActionServerTask,
 )
+from giskardpy.motion_statechart.ros2_nodes.pr2_gripper import (
+    PR2GripperActionServerTask,
+)
 from giskardpy.motion_statechart.ros2_nodes.robotiq import (
     RobotiqGripperActionServerTask,
 )
@@ -45,7 +49,7 @@ from giskardpy.motion_statechart.ros2_nodes.topics import (
     WaitForMessage,
 )
 from giskardpy.motion_statechart.ros_context import RosNodeAccess
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 
 from ..motion_control_context import create_context_with_motion_control
 from ...statechart_json_round_trip import (
@@ -67,6 +71,7 @@ class RosName(StrEnum):
     GRIP_ACTION = "grip"
     FLEXGRIP_ACTION = "flexgrip"
     ROBOTIQ_GRIPPER_ACTION = "robotiq_gripper"
+    PR2_GRIPPER_ACTION = "pr2_gripper"
 
 
 def _cases() -> list[NodeRoundTripCase]:
@@ -75,49 +80,53 @@ def _cases() -> list[NodeRoundTripCase]:
     """
     return [
         NodeRoundTripCase(
-            ForceTorqueNode,
-            lambda world: [ForceTorqueNode(topic_name=RosName.WRENCH_TOPIC)],
+            node_type=ForceTorqueNode,
+            build_nodes=lambda world: [
+                ForceTorqueNode(topic_name=RosName.WRENCH_TOPIC)
+            ],
         ),
         NodeRoundTripCase(
-            ForceImpactMonitor,
-            lambda world: [
+            node_type=ForceImpactMonitor,
+            build_nodes=lambda world: [
                 ForceImpactMonitor(topic_name=RosName.WRENCH_TOPIC, force_threshold=10)
             ],
         ),
         NodeRoundTripCase(
-            WaitForMessage,
-            lambda world: [
+            node_type=WaitForMessage,
+            build_nodes=lambda world: [
                 WaitForMessage(topic_name=RosName.WRENCH_TOPIC, msg_type=WrenchStamped)
             ],
         ),
         NodeRoundTripCase(
-            PublishOnStart,
-            lambda world: [
+            node_type=PublishOnStart,
+            build_nodes=lambda world: [
                 PublishOnStart(topic_name=RosName.WRENCH_TOPIC, msg=WrenchStamped())
             ],
         ),
         NodeRoundTripCase(
-            NavigateActionServerTask,
-            lambda world: [
+            node_type=NavigateActionServerTask,
+            build_nodes=lambda world: [
                 NavigateActionServerTask(
                     action_topic=RosName.NAVIGATION_ACTION,
                     message_type=NavigateToPose,
-                    target_pose=Pose.from_xyz_rpy(x=0.1, reference_frame=world.root),
-                    base_link=world.get_kinematic_structure_entity_by_name("tip"),
+                    target_pose=Pose3Dimensional.from_xyz_rpy(
+                        x=0.1, reference_frame=world.root
+                    ),
+                    base_link=world.get_kinematic_structure_entity_by_name(name="tip"),
                 )
             ],
         ),
         NodeRoundTripCase(
-            GriplinkPresetActionServerTask,
-            lambda world: [
+            node_type=GriplinkPresetActionServerTask,
+            build_nodes=lambda world: [
                 GriplinkPresetActionServerTask(
                     action_topic=RosName.GRIP_ACTION, message_type=Grip
                 )
             ],
         ),
         NodeRoundTripCase(
-            GriplinkFlexActionServerTask,
-            lambda world: [
+            node_type=GriplinkFlexActionServerTask,
+            build_nodes=lambda world: [
                 GriplinkFlexActionServerTask(
                     action_topic=RosName.FLEXGRIP_ACTION,
                     message_type=Flexgrip,
@@ -126,10 +135,18 @@ def _cases() -> list[NodeRoundTripCase]:
             ],
         ),
         NodeRoundTripCase(
-            RobotiqGripperActionServerTask,
-            lambda world: [
+            node_type=RobotiqGripperActionServerTask,
+            build_nodes=lambda world: [
                 RobotiqGripperActionServerTask(
                     action_topic=RosName.ROBOTIQ_GRIPPER_ACTION, target_position=0.03
+                )
+            ],
+        ),
+        NodeRoundTripCase(
+            node_type=PR2GripperActionServerTask,
+            build_nodes=lambda world: [
+                PR2GripperActionServerTask(
+                    action_topic=RosName.PR2_GRIPPER_ACTION, target_gap=0.03
                 )
             ],
         ),
@@ -184,6 +201,7 @@ def gripper_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
             (Grip, RosName.GRIP_ACTION),
             (Flexgrip, RosName.FLEXGRIP_ACTION),
             (ParallelGripperCommand, RosName.ROBOTIQ_GRIPPER_ACTION),
+            (Pr2GripperCommand, RosName.PR2_GRIPPER_ACTION),
         )
     ]
     yield servers

@@ -36,7 +36,7 @@ from cramph.data_types import LifeCycleValue, ObservationStateValue
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from cramph.node import NodeArtifacts
 from giskardpy.motion_statechart.ros_context import RosContextExtension
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world_description.world_entity import Body
 from krrood.patterns.called_positionally import called_positionally
 
@@ -77,6 +77,11 @@ class SentGoal:
     Whether the server sent the goal's result.
     """
 
+    is_rejected: bool = field(init=False, default=False)
+    """
+    Whether the server rejected the goal before the task stopped pursuing it.
+    """
+
     _lock: Lock = field(init=False, default_factory=Lock, repr=False)
     """
     Orders cancelling, which runs on the ticking thread, against the server's responses,
@@ -99,7 +104,7 @@ class SentGoal:
         self, *, goal_handle: ClientGoalHandle, record_response: Callable[[], None]
     ) -> None:
         """
-        Calls `record_response` unless the goal is cancelled.
+        Records a rejection and calls `record_response` unless the goal is cancelled.
 
         A goal the server accepted after it was cancelled is cancelled on the server.
         """
@@ -107,6 +112,7 @@ class SentGoal:
             if goal_handle.accepted:
                 self.goal_handle = goal_handle
             if not self.is_cancelled:
+                self.is_rejected = not goal_handle.accepted
                 record_response()
                 return
             if goal_handle.accepted:
@@ -128,8 +134,8 @@ class SentGoal:
 
 @dataclass(eq=False, repr=False, kw_only=True)
 class ActionServerTask(
-    EndedByOwner,
     MotionStatechartNode,
+    EndedByOwner,
     ABC,
     Generic[Action, ActionGoal, ActionResult, ActionFeedback],
 ):
@@ -177,6 +183,27 @@ class ActionServerTask(
         Build the goal message this node sends to the action server.
         """
         ...
+
+    @abstractmethod
+    def is_goal_reached(self, *, result: ActionResult) -> bool:
+        """
+        :return: Whether `result`, the result the server sent for the goal last sent,
+            reports that goal reached.
+        """
+        ...
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :return: ``FALSE`` once the server rejected the goal last sent, ``UNKNOWN``
+            until its result arrived, and then whether :meth:`is_goal_reached` holds.
+        """
+        if self._sent_goal is not None and self._sent_goal.is_rejected:
+            return ObservationStateValue.FALSE
+        if self._result is None:
+            return ObservationStateValue.UNKNOWN
+        if self.is_goal_reached(result=self._result.result):
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
 
     def set_up(self) -> None:
         """
@@ -331,7 +358,7 @@ class NavigateActionServerTask(
     Node for calling a Navigation2 ROS2 action server to navigate to a given pose.
     """
 
-    target_pose: Pose
+    target_pose: Pose3Dimensional
     """
     Target pose to which the robot should navigate.
     """
@@ -370,14 +397,14 @@ class NavigateActionServerTask(
             target_frame=self.context.world.root, spatial_object=self.target_pose
         )
         root_T_current = self.context.world.compose_forward_kinematics_expression(
-            self.context.world.root, self.base_link
+            root=self.context.world.root, tip=self.base_link
         )
 
         position_error = root_T_goal.position.euclidean_distance(
-            root_T_current.position
+            other=root_T_current.position
         )
         rotation_error = root_T_goal.rotation_matrix.rotational_distance(
-            root_T_current.rotation_matrix
+            other=root_T_current.rotation_matrix
         )
 
         artifacts.observation = sm.trinary_logic_and(
@@ -391,17 +418,11 @@ class NavigateActionServerTask(
         Differs from :meth:`ActionServerTask.result_callback` in logging the navigation
         status and error code.
         """
-        # TODO: Check the ._result.result calls against a running action server because I'm not sure if all of them are correct
         super().result_callback(future=future)
         logger.info(
-            f"Finished navigation with response status: {self._result.result.status} and result code: {self._result.error_code}"
+            f"Finished navigation with response status: {self._result.status} and "
+            f"error code: {self._result.result.error_code}"
         )
 
-    def on_tick(self) -> ObservationStateValue:
-        if self._result.result:
-            return (
-                ObservationStateValue.TRUE
-                if self._result.error_code == NavigateToPose.Result.NONE
-                else ObservationStateValue.FALSE
-            )
-        return ObservationStateValue.UNKNOWN
+    def is_goal_reached(self, *, result: NavigateToPose.Result) -> bool:
+        return result.error_code == NavigateToPose.Result.NONE

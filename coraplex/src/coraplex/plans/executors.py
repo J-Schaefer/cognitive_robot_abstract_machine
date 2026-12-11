@@ -25,6 +25,7 @@ from coraplex.plans.failures import (
     MotionMadeNoProgress,
     MotionViolatedCollisionAvoidance,
     MotionWasInfeasible,
+    ObjectNotHeld,
     PlanFailure,
 )
 from coraplex.plans.plan_transformation import PlanRewriting, PlanTransformation
@@ -34,6 +35,7 @@ from coraplex.robot_plans.plan_transformations import (
     CloseFingersToObjectWidth,
     DetectWithRoboKudo,
     LetContactCarryTheBodies,
+    WatchThatTheGraspHoldsItsObject,
     WriteTheOdometryInsteadOfCommandingAPose,
 )
 from coraplex.robot_plans.robot_specific_plan_transformations import (
@@ -43,6 +45,7 @@ from coraplex.robot_plans.robot_specific_plan_transformations import (
     KeepTheTorsoUprightWhileUsingATool,
     MoveStretchToolCenterPointInAStraightLine,
 )
+from coraplex.pr2_grippers import DrivePR2GrippersThroughTheirActionServers
 from coraplex.robotiq_grippers import DriveRobotiqGrippersThroughTheirActionServers
 from cramph.composites import ChildChooserAccess, StatementNode
 from cramph.context import ContextExtension
@@ -55,11 +58,13 @@ from cramph.executor import (
     SteppedSimulationPacer,
 )
 from cramph.node import StatechartNode, TerminalNode
+from cramph.run_start_positions import RunStartPositionRecording
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.exceptions import (
     CollisionViolatedError,
     NoProgressError,
+    ObjectNotHeldError,
 )
 from giskardpy.motion_statechart.tasks.collision_avoidance import (
     ExternalCollisionAvoidance,
@@ -195,6 +200,15 @@ class PlanExecutor(Executor, ABC):
     """
 
     def __post_init__(self) -> None:
+        """
+        Extends :meth:`~cramph.executor.Executor.__post_init__` by giving the context
+        :attr:`child_chooser`, and by putting :attr:`adaptations` before the
+        transformations of the context's own
+        :class:`~coraplex.plans.plan_transformation.PlanRewriting`.
+
+        :raises DebuggingWithoutRosNode: If :attr:`debug` is set without a
+            :attr:`ros_node`.
+        """
         if self.debug and self.ros_node is None:
             raise DebuggingWithoutRosNode()
         self.supplied_context_extensions = list(self.context.extensions.values())
@@ -208,7 +222,9 @@ class PlanExecutor(Executor, ABC):
         rewriting = self.context.get_extension(extension_type=PlanRewriting)
         if rewriting is not None:
             self.context.extensions[type(rewriting)] = (
-                rewriting.copy_with_preceding_transformations(self.adaptations)
+                rewriting.copy_with_preceding_transformations(
+                    transformations=self.adaptations
+                )
             )
         super().__post_init__()
 
@@ -229,7 +245,7 @@ class PlanExecutor(Executor, ABC):
     def default_executor_extensions(self) -> list[ExecutorExtension]:
         return []
 
-    def prepare(self, statechart: Statechart) -> None:
+    def prepare(self, *, statechart: Statechart) -> None:
         """
         Add what the plan in `statechart` runs with, and rewrite it with the plan
         transformations, without compiling it.
@@ -245,17 +261,23 @@ class PlanExecutor(Executor, ABC):
             raise EmptyStatechartError()
         rewriting = self.context.require_extension(extension_type=PlanRewriting)
         for plan_node in plan_nodes:
-            rewriting.rewrite(plan_node)
-        # a transformation may have put a plan node below a node holding it
-        self.plan_nodes = list(statechart.top_level_nodes)
+            rewriting.rewrite(root=plan_node)
+        # a transformation may have put a plan node below a node holding it, or added
+        # nodes next to the plan
+        self.plan_nodes = list(
+            dict.fromkeys(
+                plan_node.path[-1] if plan_node.path else plan_node
+                for plan_node in plan_nodes
+            )
+        )
         if self.collision_avoidance:
             robot = self.context.require_extension(extension_type=RobotAccess).robot
             statechart.add_node(node=ExternalCollisionAvoidance(robot=robot))
             statechart.add_node(node=SelfCollisionAvoidance(robot=robot))
-        self._add_end_of_plan(statechart)
-        self._add_stall_detection(statechart)
+        self._add_end_of_plan(statechart=statechart)
+        self._add_stall_detection(statechart=statechart)
 
-    def _add_end_of_plan(self, statechart: Statechart) -> None:
+    def _add_end_of_plan(self, *, statechart: Statechart) -> None:
         """
         End the statechart once every plan node succeeded, or one of them ended without
         succeeding, so the plan no longer can.
@@ -269,7 +291,7 @@ class PlanExecutor(Executor, ABC):
         )
         statechart.add_node(node=end_of_plan)
 
-    def _add_stall_detection(self, statechart: Statechart) -> None:
+    def _add_stall_detection(self, *, statechart: Statechart) -> None:
         """
         Cancel the statechart once a plan node stops approaching its goal.
 
@@ -297,7 +319,7 @@ class PlanExecutor(Executor, ABC):
 
         :param statechart: The statechart holding the plan, built in :attr:`context`.
         """
-        self.prepare(statechart)
+        self.prepare(statechart=statechart)
         super().compile(statechart=statechart)
 
     def execute(self) -> None:
@@ -340,6 +362,10 @@ class PlanExecutor(Executor, ABC):
                     violation=violation, world=self.context.world
                 ),
                 cause=violation,
+            )
+        except ObjectNotHeldError as not_held:
+            return PlanOutcome.failed_by(
+                failure=ObjectNotHeld(not_held=not_held), cause=not_held
             )
         except InfeasibleException as infeasibility:
             return PlanOutcome.failed_by(
@@ -443,9 +469,14 @@ class SimulatedPlanExecutor(PlanExecutor, StatechartExecutor, ABC):
         self.simulation_time_limit = self.simulation_time_per_action
 
     def default_executor_extensions(self) -> list[ExecutorExtension]:
+        """
+        :return: The ROS node access, the motion control driving the simulated robot,
+            and the recording of where each run found what it moves.
+        """
         return [
             RosNodeAccess(ros_node=self.ros_node),
             MotionControl(qp_controller_config=self.create_qp_controller_config()),
+            RunStartPositionRecording(),
         ]
 
     @abstractmethod
@@ -568,7 +599,10 @@ class PhysicallySimulatedPlanExecutor(SimulatedPlanExecutor):
     """
 
     plan_adaptations: list[PlanTransformation] = field(
-        default_factory=lambda: [LetContactCarryTheBodies()],
+        default_factory=lambda: [
+            LetContactCarryTheBodies(),
+            WatchThatTheGraspHoldsItsObject(),
+        ],
         kw_only=True,
     )
     """
@@ -626,12 +660,19 @@ class RealRobotPlanExecutor(PlanExecutor):
 
     plan_adaptations: list[PlanTransformation] = field(
         default_factory=lambda: [
+            DrivePR2GrippersThroughTheirActionServers(),
             DriveRobotiqGrippersThroughTheirActionServers(),
             CloseFingersToObjectWidth(),
             DetectWithRoboKudo(),
+            WatchThatTheGraspHoldsItsObject(),
         ],
         kw_only=True,
     )
+    """
+    The plan transformations adapting every plan to the real robot's drivers: grippers
+    driven through their action servers, objects perceived by RoboKudo, and grasps
+    watched for whether they hold their object.
+    """
 
     def compile(self, *, statechart: Statechart) -> None:
         """

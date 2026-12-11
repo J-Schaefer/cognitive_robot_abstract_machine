@@ -9,28 +9,30 @@ The detector can create object hypotheses with poses, masks, and class labels.
    All poses are defined relative to the camera frame by default unless pose_in_world_coordinates is True.
 """
 
+# %% Imports
 from __future__ import annotations
 
-# %% Imports
-import logging
 import copy
+import logging
+from dataclasses import dataclass, field
 from enum import Enum
 from timeit import default_timer
 
 import cv2
 import numpy as np
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from py_trees.common import Status
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+
 from semantic_digital_twin.world_description.world_entity import Body
 from typing_extensions import TYPE_CHECKING
 
 from robokudo.annotators.core import BaseAnnotator
-from robokudo.annotators.exceptions import InvalidAnalysisData
 from robokudo.cas import CASViews
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
 from robokudo.exceptions import (
-    CameraObservationMissing,
-    CameraPoseMissing,
-    ColorToDepthRatioMissing,
     UnknownMode,
 )
 from robokudo.types.annotation import (
@@ -48,9 +50,9 @@ from robokudo.utils.cv_helper import (
 )
 from robokudo.utils.error_handling import catch_and_raise_to_blackboard
 from robokudo.utils.o3d_helper import (
+    create_oriented_bounding_box,
     get_2d_bounding_rect_from_3d_bb,
     get_cloud_from_rgb_depth_and_mask,
-    create_oriented_bounding_box,
 )
 from robokudo.utils.transform import (
     get_quaternion_from_rotation_matrix,
@@ -59,10 +61,10 @@ from robokudo.utils.transform import (
 from robokudo.world_descriptor import PredefinedObject
 
 if TYPE_CHECKING:
-    from semantic_digital_twin.datastructures.camera_model import PinholeCameraModel
-    from semantic_digital_twin.world_description.shape_collection import ShapeCollection
     import numpy.typing as npt
     import open3d
+    from semantic_digital_twin.datastructures.camera_model import PinholeCameraModel
+    from semantic_digital_twin.world_description.shape_collection import ShapeCollection
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,64 @@ class StaticObjectMode(Enum):
     WORLD_DESCRIPTOR = "world_descriptor"
 
 
-class StaticObjectDetectorAnnotator(BaseAnnotator):
+# %% StaticObjectDetector parameters
+
+
+@dataclass(kw_only=True)
+class StaticObjectDetectorParameters(AnnotatorParameters):
+    """Parameters controlling the static object detection behavior."""
+
+    bounding_box_x: int = 1
+    """Left edge of the manually configured image region in pixels."""
+
+    bounding_box_y: int = 1
+    """Top edge of the manually configured image region in pixels."""
+
+    bounding_box_width: int = 10
+    """Horizontal extent of the manually configured image region in pixels."""
+
+    bounding_box_height: int = 10
+    """Vertical extent of the manually configured image region in pixels."""
+
+    mode: StaticObjectMode = StaticObjectMode.BOUNDING_BOX
+    """Defines the mode which mainly decide which sources of information are used to generate the Object Hypothesis"""
+
+    class_name: str = "unknown"
+    """Define the class_name which is used for the object of interest Only used for StaticObjectMode.BOUNDING_BOX"""
+
+    class_names: list[str] = field(default_factory=list)
+    """Used for StaticObjectMode.WORLD_DESCRIPTOR"""
+
+    create_pose_annotation: bool = False
+    """If True a Pose will be created for the object. Pose is relative to the camera frame by default."""
+
+    create_bounding_box_annotation: bool = False
+    """If True a BoundingBox will be created for the object."""
+
+    create_mask: bool = True
+    """If this is a true, a mask based on the ROI will be generated that marks every pixel as ON"""
+
+
+# %% StaticObjectDetector descriptor
+
+
+@dataclass(kw_only=True)
+class StaticObjectDetectorDescriptor(
+    AnnotatorDescriptor[StaticObjectDetectorParameters]
+):
+    """Declarative configuration of :class:`StaticObjectDetectorAnnotator`."""
+
+    parameters: StaticObjectDetectorParameters = field(
+        default_factory=StaticObjectDetectorParameters.from_defaults
+    )
+    """Effective settings initialized from application and annotator defaults."""
+
+
+# %% StaticObjectDetector annotator
+
+
+@dataclass(kw_only=True, eq=False)
+class StaticObjectDetectorAnnotator(BaseAnnotator[StaticObjectDetectorDescriptor]):
     """
     Find a cluster based on a preconfigured Bounding Box, Pose and Class name.
 
@@ -88,90 +147,29 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
        Parameters can be dynamically reconfigured through ROS dynamic reconfigure.
     """
 
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Configuration descriptor for the StaticObjectDetectorAnnotator.
+    color: npt.NDArray | None = field(default=None, init=False, repr=False)
+    """Color image retained for the current computation."""
 
-        Defines all configurable parameters including:
+    depth: npt.NDArray | None = field(default=None, init=False, repr=False)
+    """Depth image retained for the current computation."""
 
-        * Bounding box dimensions and position
-        * Object knowledge database settings
-        * Pose generation options
-        * Coordinate frame settings
-        """
+    cloud: open3d.geometry.PointCloud | None = field(
+        default=None, init=False, repr=False
+    )
+    """Point cloud retained for the current computation."""
 
-        class Parameters:
-            """
-            Parameters controlling the static object detection behavior.
-            """
+    camera_model: PinholeCameraModel | None = field(
+        default=None, init=False, repr=False
+    )
+    """Projection model for the current depth image."""
 
-            def __init__(self) -> None:
-                self.bounding_box_x: int = 1
-                self.bounding_box_y: int = 1
-                self.bounding_box_width: int = 10
-                self.bounding_box_height: int = 10
+    object_body: Body | None = field(default=None, init=False, repr=False)
+    """Semantic-world body associated with the current hypothesis."""
 
-                self.mode: StaticObjectMode = StaticObjectMode.BOUNDING_BOX
-                """
-                Defines the mode which mainly decide which sources of information are used to generate the Object Hypothesis
-                """
-
-                # # If setting this to True, we detect a certain object stored in the ObjectKnowledgeBase
-                # # This allows us to automatically infer the BoundingBox coordinates
-                # self.detect_object_from_object_knowledge = False
-
-                self.class_name: str = "unknown"
-                """
-                Define the class_name which is used for the object of interest
-                Only used for StaticObjectMode.BOUNDING_BOX
-                """
-
-                self.class_names: list[str] = []
-                """
-                Used for StaticObjectMode.WORLD_DESCRIPTOR
-                """
-
-                self.create_pose_annotation: bool = False
-                """
-                If True a Pose will be created for the object. Pose is relative to the camera frame by default.
-
-                Only effective in Mode=StaticObjectDetectorAnnotator.Mode.WORLD_DESCRIPTOR
-                """
-
-                self.create_bounding_box_annotation: bool = False
-                """
-                If True a BoundingBox will be created for the object.
-
-                Only effective in Mode=StaticObjectDetectorAnnotator.Mode.WORLD_DESCRIPTOR
-                """
-
-                self.create_mask: bool = True
-                """
-                If this is a true, a mask based on the ROI will be generated that marks every pixel as ON
-                """
-
-        # Overwrite the parameters explicitly to enable auto-completion
-        parameters = Parameters()
-
-    def __init__(
-        self,
-        name: str = "StaticObjectDetector",
-        descriptor: StaticObjectDetectorAnnotator.Descriptor | None = None,
-    ) -> None:
-        """
-        Default construction. Minimal one-time init!
-
-        :param name: Name of the annotator instance
-        :param descriptor: Configuration descriptor
-        """
-        super().__init__(name, descriptor)
-        logger.debug("%s.__init__()" % self.__class__.__name__)
-        self.color: npt.NDArray | None = None
-        self.depth: npt.NDArray | None = None
-        self.cloud: open3d.geometry.PointCloud | None = None
-        self.camera_model: PinholeCameraModel | None = None
-        self.object_body: Body | None = None
-        self.object_bodies_by_name: dict[str, Body] = {}
+    object_bodies_by_name: dict[str, Body] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    """Semantic-world bodies retained by configured object name."""
 
     def detect_from_bb_descriptor(self, *, color_rgb: npt.NDArray) -> ObjectHypothesis:
         """
@@ -181,7 +179,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         """
         object_hypothesis = ObjectHypothesis()
         object_hypothesis.id = str(0)
-        object_hypothesis.source = self.name
+        object_hypothesis.source = self.get_class_name()
 
         object_hypothesis.points = self.get_cloud_from_2d_bb_roi(color_rgb=color_rgb)
         # Use bounding box coordinates relative to the color image.
@@ -199,7 +197,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
                 )
                 * 255
             )
-        StaticObjectDetectorAnnotator.add_classification_annotation(
+        self.add_classification_annotation(
             object_hypothesis=object_hypothesis,
             class_name=self.descriptor.parameters.class_name,
         )
@@ -230,7 +228,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         *,
         body: Body,
         object_id: int = 0,
-        camera_T_world: HomogeneousTransformationMatrix | None = None,
+        camera_T_world: HomogeneousTransformationMatrix3Dimensional | None = None,
     ) -> ObjectHypothesis | None:
         """
         Create a camera-relative hypothesis from the body's collision or visual bounds.
@@ -244,7 +242,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         """
         object_hypothesis = ObjectHypothesis()
         object_hypothesis.id = str(object_id)
-        object_hypothesis.source = self.name
+        object_hypothesis.source = self.get_class_name()
         object_hypothesis.object_knowledge = body
 
         if camera_T_world is None:
@@ -257,12 +255,12 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
                 self._body_name(body=body),
             )
             return None
-        bounding_box = shape_collection.as_bounding_box_collection_in_frame(
-            body
+        bounding_box = shape_collection.bounding_box_collection_in_frame(
+            reference_frame=body
         ).bounding_box()
         bounding_box_scale = bounding_box.scale
         body_T_bounding_box = (
-            HomogeneousTransformationMatrix.from_point_rotation_matrix(
+            HomogeneousTransformationMatrix3Dimensional.from_point_rotation_matrix(
                 point=bounding_box.center,
                 reference_frame=body,
             )
@@ -305,7 +303,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
 
         if self.descriptor.parameters.create_pose_annotation:
             pose_annotation = PoseAnnotation()
-            pose_annotation.source = "StaticObjectDetectorAnnotator"
+            pose_annotation.source = self.get_class_name()
             pose_annotation.translation = object_translation_in_camera
             pose_annotation.rotation = object_rotation_in_camera
 
@@ -313,7 +311,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
 
         if self.descriptor.parameters.create_bounding_box_annotation:
             bounding_box_annotation = BoundingBox3DAnnotation()
-            bounding_box_annotation.source = "StaticObjectDetectorAnnotator"
+            bounding_box_annotation.source = self.get_class_name()
             bounding_box_annotation.pose = Pose()
             bounding_box_annotation.pose.translation = object_translation_in_camera
             bounding_box_annotation.pose.rotation = object_rotation_in_camera
@@ -324,14 +322,16 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
 
             object_hypothesis.annotations.append(bounding_box_annotation)
 
-        StaticObjectDetectorAnnotator.add_classification_annotation(
+        self.add_classification_annotation(
             object_hypothesis=object_hypothesis, class_name=self._body_name(body=body)
         )
 
         return object_hypothesis
 
     def detect_from_body_base(
-        self, *, camera_T_world: HomogeneousTransformationMatrix | None = None
+        self,
+        *,
+        camera_T_world: HomogeneousTransformationMatrix3Dimensional | None = None,
     ) -> list[ObjectHypothesis]:
         """
         Detect configured bodies using their world-descriptor geometry.
@@ -383,7 +383,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         camera_T_world = None
         if self.descriptor.parameters.mode == StaticObjectMode.WORLD_DESCRIPTOR:
             predefined_object_annotations = self.world.get_semantic_annotations_by_type(
-                PredefinedObject
+                semantic_annotation_type=PredefinedObject
             )
             object_bodies = [
                 annotation.body
@@ -501,9 +501,9 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         self.feedback_message = f"Processing took {(end_timer - start_timer):.4f}s"
         return Status.SUCCESS
 
-    @staticmethod
+    @classmethod
     def add_classification_annotation(
-        *, object_hypothesis: ObjectHypothesis, class_name: str
+        cls, *, object_hypothesis: ObjectHypothesis, class_name: str
     ) -> None:
         """
         Add a classification annotation to the given object hypothesis.
@@ -513,7 +513,7 @@ class StaticObjectDetectorAnnotator(BaseAnnotator):
         """
         classification_annotation = Classification()
         classification_annotation.classname = class_name
-        classification_annotation.source = "StaticObjectDetectorAnnotator"
+        classification_annotation.source = cls.get_class_name()
         classification_annotation.confidence = 1.0
         object_hypothesis.annotations.append(classification_annotation)
 
