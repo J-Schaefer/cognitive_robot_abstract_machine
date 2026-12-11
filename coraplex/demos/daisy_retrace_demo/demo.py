@@ -14,6 +14,7 @@ from itertools import groupby
 from math import pi
 
 import numpy as np
+from typing_extensions import TYPE_CHECKING
 
 from coraplex.datastructures.enums import InsertionPosition
 from coraplex.demonstrations import RobotDemonstration
@@ -43,6 +44,11 @@ from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Color, Scale
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
+
+from exceptions import DemonstrationNotRun
+
+if TYPE_CHECKING:
+    from semantic_digital_twin.robots.robot_parts import AbstractRobot
 
 # %% the scene
 
@@ -186,11 +192,6 @@ class RetraceDemonstration(RobotDemonstration):
     How long the reach may go without approaching its target before it is stopped.
     """
 
-    retraced_control_cycles: int = 200
-    """
-    How many of its latest control cycles the arm retraces.
-    """
-
     plan: Sequence | None = field(default=None, init=False)
     """
     The plan performed, None until it was built.
@@ -219,10 +220,7 @@ class RetraceDemonstration(RobotDemonstration):
         in starting with the arms parked, since at zero they reach into the grippers.
         """
         world = super().build_simulated_world()
-        robot = world.get_semantic_annotations_by_type(
-            semantic_annotation_type=self.used_robot
-        )[0]
-        for arm in robot.all_arms:
+        for arm in self.find_robot(world=world).all_arms:
             arm.get_joint_state_by_type(state_type=StaticJointState.PARK).apply_to(
                 world=world
             )
@@ -242,13 +240,15 @@ class RetraceDemonstration(RobotDemonstration):
         ).spawn(world=world, parent_T_self=self.box_pose)
 
     def build_context_extensions(self, *, world: World) -> list[ContextExtension]:
-        return [
-            RobotAccess(
-                robot=world.get_semantic_annotations_by_type(
-                    semantic_annotation_type=self.used_robot
-                )[0]
-            )
-        ]
+        return [RobotAccess(robot=self.find_robot(world=world))]
+
+    def find_robot(self, *, world: World) -> AbstractRobot:
+        """
+        :return: The :attr:`used_robot` in the world.
+        """
+        return world.get_semantic_annotations_by_type(
+            semantic_annotation_type=self.used_robot
+        )[0]
 
     def build_statechart(self, *, context: StatechartContext) -> Statechart:
         """
@@ -263,12 +263,13 @@ class RetraceDemonstration(RobotDemonstration):
         reach = CartesianPose(
             name="reach past the box",
             kinematic_chain=kinematic_chain,
-            goal_pose=self._pose_in(world=world, root_T_pose=self.target_pose),
+            goal_pose=self._pose_relative_to_world_root(
+                world=world, root_T_pose=self.target_pose
+            ),
         )
         recorder = RecentJointStates(
             name="recent joint states",
             connections=robot.right_arm.active_connections,
-            control_cycles=self.retraced_control_cycles,
         )
         reach_remembering_its_steps = Parallel(
             name="reach remembering its steps",
@@ -294,7 +295,7 @@ class RetraceDemonstration(RobotDemonstration):
                         transformation=RetraceAndDetourBeforeStuckReach(
                             recorder=recorder,
                             kinematic_chain=kinematic_chain,
-                            detour_pose=self._pose_in(
+                            detour_pose=self._pose_relative_to_world_root(
                                 world=world,
                                 root_T_pose=self.target_T_detour @ self.target_pose,
                             ),
@@ -308,7 +309,7 @@ class RetraceDemonstration(RobotDemonstration):
         return self.statechart
 
     @staticmethod
-    def _pose_in(
+    def _pose_relative_to_world_root(
         *, world: World, root_T_pose: HomogeneousTransformationMatrix3Dimensional
     ) -> Pose3Dimensional:
         """
@@ -322,7 +323,11 @@ class RetraceDemonstration(RobotDemonstration):
         """
         Print the steps the plan ended up with, including the recovery that joined it
         while it ran, and how the reach and the recovery went through their life cycles.
+
+        :raises DemonstrationNotRun: If no plan was built yet.
         """
+        if self.plan is None or self.statechart is None:
+            raise DemonstrationNotRun()
         print("The plan ended up with these steps:")
         for step in self.plan.nodes:
             print(f"  {step.name}: {step.life_cycle_state.name}")
@@ -345,7 +350,7 @@ def main() -> None:
     demonstration = RetraceDemonstration(used_robot=DAiSy)
     world = demonstration.run()
     demonstration.print_what_happened()
-    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
+    robot = demonstration.find_robot(world=world)
     tool_position = world.compute_forward_kinematics_np(
         root=world.root, tip=robot.right_arm.end_effector.tool_frame
     )[:3, 3]
