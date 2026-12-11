@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 import krrood.symbolic_math.symbolic_math as sm
 import numpy as np
@@ -64,13 +65,13 @@ class JointPositionReached(MotionStatechartNode, EndedByOwner, HasThresholdParam
 @dataclass(eq=False, repr=False, kw_only=True)
 class RecentJointStates(EndedByOwner, MotionStatechartNode, HasConnectionsParameter):
     """
-    Remembers the positions the connections held in the last :attr:`control_cycles`
-    control cycles while it runs; observes False throughout.
+    Remembers the positions the connections held during the last
+    :attr:`remembered_duration` while it runs; observes False throughout.
     """
 
-    control_cycles: int = 200
+    remembered_duration: timedelta = timedelta(seconds=10)
     """
-    How many of the latest positions are remembered.
+    How far back the positions are remembered.
     """
 
     states: deque[np.ndarray] = field(init=False, default_factory=deque)
@@ -84,7 +85,23 @@ class RecentJointStates(EndedByOwner, MotionStatechartNode, HasConnectionsParame
         Differs from :meth:`~cramph.node.StatechartNode.on_start` in remembering only
         the positions the connections start at.
         """
-        self.states = deque([self.connection_positions], maxlen=self.control_cycles)
+        self.states = deque(
+            [self.connection_positions], maxlen=self.remembered_control_cycles
+        )
+
+    @property
+    def remembered_control_cycles(self) -> int:
+        """
+        How many control cycles :attr:`remembered_duration` covers, at least the one the
+        connections start at.
+        """
+        return max(
+            1,
+            round(
+                self.remembered_duration.total_seconds()
+                / self.context.require_tick_duration()
+            ),
+        )
 
     def on_tick(self) -> ObservationStateValue:
         """

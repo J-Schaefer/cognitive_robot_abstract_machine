@@ -5,6 +5,8 @@ the last control cycles.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import numpy as np
 import pytest
 from cramph.composites import Parallel, Sequence, StoppedWhenTrue, TryInOrder
@@ -46,6 +48,13 @@ def _compile(world: World, *nodes: StatechartNode) -> StatechartExecutor:
     statechart.add_node(node=end)
     executor.compile(statechart=statechart)
     return executor
+
+
+def _control_time_step() -> timedelta:
+    """
+    :return: How long one control cycle of the executors :func:`_compile` builds lasts.
+    """
+    return MotionControl().qp_controller_config.control_time_step
 
 
 def _stopped_then(
@@ -94,12 +103,14 @@ def test_recent_joint_states_keep_the_positions_of_the_last_control_cycles(
     The recorder holds the positions of exactly its last control cycles, in order.
     """
     path = _corner_path(prismatic_bot2)
-    recorder = RecentJointStates(connections=path.connections, control_cycles=10)
+    recorder = RecentJointStates(
+        connections=path.connections, remembered_duration=10 * _control_time_step()
+    )
     motion = Parallel(nodes=[path, recorder], minimum_success=1)
     motion.success_condition = motion.observes_true
     visited = _positions_per_control_cycle(_compile(prismatic_bot2, motion), path)
 
-    cycles = recorder.control_cycles
+    cycles = recorder.remembered_control_cycles
     assert len(recorder.states) == cycles
     assert any(
         np.array_equal(np.array(recorder.states), np.array(visited[end - cycles : end]))
@@ -112,7 +123,9 @@ def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World) -> 
     Retracing stays on the recorded path around a corner and ends at its oldest state.
     """
     path = _corner_path(prismatic_bot2)
-    recorder = RecentJointStates(connections=path.connections, control_cycles=1000)
+    recorder = RecentJointStates(
+        connections=path.connections, remembered_duration=1000 * _control_time_step()
+    )
     retrace = RetraceRecentJointStates(recent_joint_states=recorder)
     trip = CountTicks(ticks=25, name="trip")
     goal = _stopped_then(
@@ -135,6 +148,21 @@ def test_retrace_follows_the_recent_joint_states_back(prismatic_bot2: World) -> 
     assert distances_to_corner[0] > path.waypoint_threshold
     assert max(distance_to_recorded_path) <= retrace.waypoint_threshold
     assert retraced[-1] == pytest.approx(recorder.states[0], abs=retrace.threshold)
+
+
+def test_recent_joint_states_remember_the_control_cycles_of_their_duration(
+    prismatic_bot2: World,
+) -> None:
+    """
+    A remembered duration covers as many control cycles as fit into it.
+    """
+    recorder = RecentJointStates(
+        connections=list(prismatic_bot2.connections),
+        remembered_duration=7 * _control_time_step(),
+    )
+    _compile(prismatic_bot2, recorder)
+
+    assert recorder.remembered_control_cycles == 7
 
 
 # %% waypoint paths
