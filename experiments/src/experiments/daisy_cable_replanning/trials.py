@@ -46,6 +46,7 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
     Retreat,
     ShoulderPanTurnRecovery,
     Stalling,
+    StallingClearOfCollisions,
 )
 from experiments.daisy_cable_replanning.shoulder_pan_turn import (
     ShoulderPanTurnSettings,
@@ -143,6 +144,8 @@ class TrialOption(StrEnum):
     JOINT_LIMIT_MARGIN = "--joint-limit-margin"
     SHOULDER_PAN_TURN = "--shoulder-pan-turn"
     TURN_WITH_COLLISION_AVOIDANCE = "--turn-with-collision-avoidance"
+    FLIP_WITH_COLLISION_AVOIDANCE = "--flip-with-collision-avoidance"
+    ON_STALL_CLEAR_OF_COLLISIONS = "--on-stall-clear-of-collisions"
     STALL_WAITS_FOR_JOINTS = "--stall-waits-for-joints"
     JOINT_STANDSTILL_VELOCITY = "--joint-standstill-velocity"
     TASK_VARIATION = "--task-variation"
@@ -427,6 +430,13 @@ class CableDemoTrial:
     not touch.
     """
 
+    replans_on_stall_clear_of_collisions: bool = False
+    """
+    Whether a motion replanned on stagnation is also stopped by
+    :class:`StallingClearOfCollisions`, which fires together with the stall trigger when
+    no pair of the arm's bodies is inside its buffer zone.
+    """
+
     retract_target: RetractTarget | None = None
     """
     Where an arm whose motion is replanned on stagnation retracts to first, or ``None``
@@ -435,8 +445,9 @@ class CableDemoTrial:
 
     elbow_flip: ElbowFlipSettings | None = None
     """
-    How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
-    to plan a path with OMPL instead.
+    How a motion replanned on stagnation is recovered by flipping the elbow, after
+    retracting to :attr:`retract_target` if one is given, or ``None`` to plan a path
+    with OMPL instead.
     """
 
     shoulder_pan_turn: ShoulderPanTurnSettings | None = None
@@ -494,6 +505,8 @@ class CableDemoTrial:
                 TrialOption.CONTACT_DISTANCE,
                 repr(self.replanning_parameters.contact_trigger_distance),
             ]
+        if self.replans_on_stall_clear_of_collisions:
+            arguments.append(TrialOption.ON_STALL_CLEAR_OF_COLLISIONS)
         if self.retract_target is not None:
             arguments += [TrialOption.RETRACT_TO, self.retract_target]
         if self.elbow_flip is not None:
@@ -504,6 +517,8 @@ class CableDemoTrial:
             ]
             if not self.elbow_flip.retraces:
                 arguments.append(TrialOption.NO_RETRACE)
+            if self.elbow_flip.avoids_collisions:
+                arguments.append(TrialOption.FLIP_WITH_COLLISION_AVOIDANCE)
         if self.shoulder_pan_turn is not None:
             arguments.append(TrialOption.SHOULDER_PAN_TURN)
             if self.shoulder_pan_turn.avoids_collisions:
@@ -759,6 +774,8 @@ class CableDemoTrial:
         triggers: list[ReplanningTrigger] = [Stalling()]
         if self.replans_on_contact:
             triggers.append(NearContact())
+        if self.replans_on_stall_clear_of_collisions:
+            triggers.append(StallingClearOfCollisions())
         return [
             ComposedReplanning(
                 parameters=self.replanning_parameters,
@@ -775,7 +792,7 @@ class CableDemoTrial:
         """
         if self.elbow_flip is not None:
             return ElbowFlipRecovery(
-                avoids_collisions=False,
+                avoids_collisions=self.elbow_flip.avoids_collisions,
                 joint_limit_margin=self.elbow_flip.joint_limit_margin,
             )
         if self.shoulder_pan_turn is not None:
@@ -787,18 +804,15 @@ class CableDemoTrial:
     def _retreat(self) -> Retreat | None:
         """
         :return: Where the arm of a motion replanned on stagnation retracts to before
-            it is recovered: its recent control cycles, with collision avoidance on,
-            before an elbow flip that retraces, :attr:`retract_target` otherwise.
+            it is recovered: :attr:`retract_target` if given, otherwise its recent
+            control cycles, with collision avoidance on, before an elbow flip that
+            retraces.
         """
-        if self.elbow_flip is not None:
-            return (
-                RetraceRecentControlCycles(avoids_collisions=True)
-                if self.elbow_flip.retraces
-                else None
-            )
-        if self.retract_target is None:
-            return None
-        return self.retract_target.retreat(parameters=self.replanning_parameters)
+        if self.retract_target is not None:
+            return self.retract_target.retreat(parameters=self.replanning_parameters)
+        if self.elbow_flip is not None and self.elbow_flip.retraces:
+            return RetraceRecentControlCycles(avoids_collisions=True)
+        return None
 
     def _start_video(self, world: World) -> MujocoVideoRecorder | None:
         """
@@ -902,8 +916,9 @@ class CableDemoExperiment:
 
     elbow_flip: ElbowFlipSettings | None = None
     """
-    How a motion replanned on stagnation is recovered by flipping the elbow, or ``None``
-    to plan a path with OMPL instead.
+    How a motion replanned on stagnation is recovered by flipping the elbow, after
+    retracting to :attr:`retract_target` if one is given, or ``None`` to plan a path
+    with OMPL instead.
     """
 
     shoulder_pan_turn: ShoulderPanTurnSettings | None = None

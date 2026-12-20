@@ -27,6 +27,7 @@ from cramph.node import EndedByOwner, StatechartNode
 from experiments.daisy_cable_replanning.collisions import (
     ActiveMotionTracker,
     ArmCollisionPairs,
+    IllegalJointStateDatabase,
     MotionLabel,
 )
 from experiments.daisy_cable_replanning.exceptions import (
@@ -55,6 +56,7 @@ from ompl import base as ompl_base
 from ompl import geometric as ompl_geometric
 from semantic_digital_twin.collision_checking.collision_detector import ClosestPoints
 from semantic_digital_twin.collision_checking.collision_matrix import (
+    CollisionCheck,
     CollisionMatrix,
 )
 from semantic_digital_twin.collision_checking.collision_rules import (
@@ -893,6 +895,32 @@ class MovingArm:
             },
             illegal_configurations=illegal_configurations,
             parameters=parameters,
+        )
+
+    def buffer_zone_collision_matrix(
+        self, *, parameters: ReplanningParameters, clearance: float
+    ) -> CollisionMatrix:
+        """
+        :param parameters: How the arm's path is planned.
+        :param clearance: Distance in metres on top of each pair's buffer zone.
+        :return: Every pair of bodies the arm's planner checks, each at Giskard's buffer
+            zone distance of the pair plus the clearance.
+        """
+        manager = self.world.collision_manager
+        planned_pairs = self.path_planner(
+            parameters,
+            IllegalJointStateDatabase.for_daisy_arms().joint_configurations(self.world),
+        ).collision_matrix()
+        return CollisionMatrix(
+            {
+                CollisionCheck(
+                    check.body_a,
+                    check.body_b,
+                    manager.get_buffer_zone_distance(check.body_a, check.body_b)
+                    + clearance,
+                )
+                for check in planned_pairs.collision_checks
+            }
         )
 
     def goal_sampler(

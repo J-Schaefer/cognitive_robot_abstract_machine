@@ -23,7 +23,7 @@ runs into are added to the database for the next round.
 | `cable_demo.py` | `DemoScript`, which imports `demo.py` as a module, so its workcell and plans are used as they are |
 | `trials.py` | `CableDemoTrial`, one run of the demo in its own process; `CableDemoExperiment`, many runs; `TrialNoise` |
 | `collisions.py` | recording: `ArmCollisionRecorder`, `IllegalJointState`, `IllegalJointStateDatabase`, `MotionLabel`, `ActiveMotionTracker` (an executor extension naming the running motion) |
-| `replanning_strategies.py` | the library of replanning parts: triggers (`Stalling`, `NearContact`, `NearIllegalJointState`), retreats (`RetractToLastSafeJointState`, `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState`, named by `RetractTarget`), recoveries (`PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery`), and `ComposedReplanning`, the plan transformation combining them (see *Composing a replanning strategy*) |
+| `replanning_strategies.py` | the library of replanning parts: triggers (`Stalling`, `StallingClearOfCollisions`, `NearContact`, `NearIllegalJointState`), retreats (`RetractToLastSafeJointState`, `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState`, named by `RetractTarget`), recoveries (`PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery`), and `ComposedReplanning`, the plan transformation combining them (see *Composing a replanning strategy*) |
 | `replanning.py` | replanning: `ReplanningTransformation`, `RecoveryBeforeStuckMotion`, `PlannedJointPathToPose`, `PathSinceMotionStart`, `PathSinceLastClearJointState`, `RetractAlongRememberedPath`, `JointSpacePlanner`, `GoalConfigurationSampler`, `ReplanningParameters` |
 | `inverse_kinematics.py` | `InverseKinematicsSolver`, the QP-based inverse kinematics `GoalConfigurationSampler` uses (moved here from semantic_digital_twin, which no longer has it; needs `daqp`) |
 | `summary.py` | `ExperimentOutcome` and `ReplanningComparison`, the numbers reported below |
@@ -159,6 +159,12 @@ $E trial --number 0 --seed 117 --directory $D/flip \
 $E trial --number 0 --seed 117 --directory $D/pan_turn \
     --collision-avoidance --on-stagnation --on-contact --retract-to whole-motion \
     --shoulder-pan-turn [--turn-with-collision-avoidance] [--contact-distance 0.001]
+# the same with an elbow flip, retracing the whole motion first
+$E trial --number 0 --seed 117 --directory $D/flip_after_retrace \
+    --collision-avoidance --on-stagnation --on-contact --retract-to whole-motion \
+    --elbow-flip [--flip-with-collision-avoidance]
+# also stop on stalls that no nearby collision explains (see *Stalls clear of collisions*)
+$E trial ... --on-stagnation --on-stall-clear-of-collisions
 ```
 
 - `--video <file>.mp4` records the trial with MuJoCo. The file is written even when
@@ -546,7 +552,10 @@ the pose it had before the flip, and the pose goal runs again from there.
 - By default, the arm first retraces its last `retraced_control_cycles` control cycles
   with `RetraceRecentJointStates`, with Giskard's collision avoidance on, as the
   `daisy_retrace_demo` of `feature/retrace-recent-joint-states` uses it. With
-  `--no-retrace`, the elbow flips where the arm got stuck.
+  `--no-retrace`, the elbow flips where the arm got stuck. With `--retract-to`, the arm
+  retreats to that target instead, as before the shoulder pan turn.
+- With `--flip-with-collision-avoidance`, the flip is not checked and runs with Giskard's
+  collision avoidance on, as `--turn-with-collision-avoidance` does for the turn.
 
 ```
 HandledOnFailure
@@ -593,6 +602,23 @@ HandledOnFailure
 ```
 
 Series 18 (`series_18_shoulder_pan_turn/run.sh`) runs both turns and a fresh baseline.
+Series 20 (`series_20_elbow_flip_vs_pan_turn/run.sh`) runs both turns and both elbow
+flips after the same retrace: of 200 trials, the turns complete 145 and 144, the flips
+34 and 32, fewer than the baseline's 52 (see its `notes.md`).
+
+### Stalls clear of collisions (`--on-stall-clear-of-collisions`)
+
+`StallingClearOfCollisions` stops a goal that stalls as with `Stalling` while every pair
+of its arm's bodies the planner checks keeps Giskard's buffer zone plus `clearance`
+(default 0). Collision avoidance only acts inside a buffer zone, so it cannot cause such
+a stall. On the real robot, something the model does not know holds the arm, such as
+the cable caught somewhere; in simulation, a target out of reach stalls this way. Its
+monitor, `StalledClearOfCollisions`, observes `Stalled` and an `ArmNearContact` at
+those distances.
+
+`--on-stall-clear-of-collisions` adds it next to `Stalling`. Both fire on the same tick
+for such a stall, so the recovery stays the same; a strategy can also use it instead of
+`Stalling`, to recover only stalls no collision explains.
 
 ### Composing a replanning strategy (`replanning_strategies.py`)
 
@@ -614,7 +640,7 @@ ComposedReplanning(
 
 | part | options |
 |---|---|
-| trigger | `Stalling`, `NearContact`, `NearIllegalJointState` |
+| trigger | `Stalling`, `StallingClearOfCollisions`, `NearContact`, `NearIllegalJointState` |
 | retreat | `RetractToLastSafeJointState` (needs `NearIllegalJointState`), `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState` |
 | recovery | `PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery` |
 

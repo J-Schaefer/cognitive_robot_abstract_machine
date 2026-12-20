@@ -28,7 +28,14 @@ class ElbowFlipSettings:
     retraces: bool = True
     """
     Whether the arm retraces its last control cycles, with Giskard's collision
-    avoidance on, before its elbow is flipped.
+    avoidance on, before its elbow is flipped, when no retract target is given.
+    """
+
+    avoids_collisions: bool = False
+    """
+    Whether the arm flips with Giskard's collision avoidance on and without checking
+    the flip beforehand, rather than along a flip checked to be free of collisions with
+    collision avoidance off.
     """
 
     joint_limit_margin: float = pi / 4

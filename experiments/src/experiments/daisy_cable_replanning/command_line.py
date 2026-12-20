@@ -145,6 +145,9 @@ def _trial(arguments: Namespace) -> CableDemoTrial:
         collision_avoidance=arguments.collision_avoidance,
         replans_on_stagnation=arguments.replans_on_stagnation,
         replans_on_contact=arguments.replans_on_contact,
+        replans_on_stall_clear_of_collisions=(
+            arguments.replans_on_stall_clear_of_collisions
+        ),
         retract_target=arguments.retract_target,
         elbow_flip=_elbow_flip(arguments),
         shoulder_pan_turn=_shoulder_pan_turn(arguments),
@@ -176,7 +179,9 @@ def _elbow_flip(arguments: Namespace) -> ElbowFlipSettings | None:
     if not arguments.flips_elbow:
         return None
     return ElbowFlipSettings(
-        retraces=arguments.retraces, joint_limit_margin=arguments.joint_limit_margin
+        retraces=arguments.retraces,
+        joint_limit_margin=arguments.joint_limit_margin,
+        avoids_collisions=arguments.flips_with_collision_avoidance,
     )
 
 
@@ -249,6 +254,7 @@ def _parser() -> ArgumentParser:
         contact_trigger_distance=ReplanningParameters.contact_trigger_distance,
         turns_shoulder_pan=False,
         turns_with_collision_avoidance=False,
+        flips_with_collision_avoidance=False,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
     trigger.add_argument(
@@ -363,6 +369,14 @@ def _parser() -> ArgumentParser:
     trial.add_argument(
         TrialOption.ON_STAGNATION, dest="replans_on_stagnation", action="store_true"
     )
+    trial.add_argument(
+        TrialOption.ON_STALL_CLEAR_OF_COLLISIONS,
+        dest="replans_on_stall_clear_of_collisions",
+        action="store_true",
+        help="also stop a motion that stalls while no pair of its arm's bodies is "
+        "inside its buffer zone, a stall collision avoidance does not explain; use "
+        f"with {TrialOption.ON_STAGNATION}",
+    )
     for command in (replan, video, trial):
         command.add_argument(
             TrialOption.RETRACT_TO,
@@ -446,5 +460,12 @@ def _parser() -> ArgumentParser:
             action="store_true",
             help="turn with Giskard's collision avoidance on instead of along a turn "
             f"checked to be free of collisions; use with {TrialOption.SHOULDER_PAN_TURN}",
+        )
+        command.add_argument(
+            TrialOption.FLIP_WITH_COLLISION_AVOIDANCE,
+            dest="flips_with_collision_avoidance",
+            action="store_true",
+            help="flip with Giskard's collision avoidance on instead of along a flip "
+            f"checked to be free of collisions; use with {TrialOption.ELBOW_FLIP}",
         )
     return parser

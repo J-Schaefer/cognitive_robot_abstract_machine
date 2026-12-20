@@ -31,6 +31,7 @@ from experiments.daisy_cable_replanning.exceptions import (
 from experiments.daisy_cable_replanning.replanning import (
     MovingArm,
     ProbedJointState,
+    ReplannedGoal,
     ReplanningLog,
     ReplanningParameters,
 )
@@ -38,6 +39,7 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
     ComposedReplanning,
     ElbowFlipRecovery,
     RetraceRecentControlCycles,
+    RetractTarget,
     Stalling,
 )
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
@@ -297,11 +299,15 @@ def test_flip_recovers_the_stuck_goal_after_retracing_if_asked(
     [
         ElbowFlipSettings(),
         ElbowFlipSettings(retraces=False, joint_limit_margin=pi / 2),
+        ElbowFlipSettings(avoids_collisions=True),
     ],
 )
 def test_trial_command_line_carries_the_elbow_flip_settings(
     tmp_path: Path, settings: ElbowFlipSettings
 ):
+    """
+    The trial's command line carries every elbow flip setting.
+    """
     trial = CableDemoTrial(
         number=0,
         seed=0,
@@ -312,3 +318,48 @@ def test_trial_command_line_carries_the_elbow_flip_settings(
     arguments = trial.command_line[trial.command_line.index("trial") :]
 
     assert _elbow_flip(_parser().parse_args(arguments)) == settings
+
+
+# %% flip after retracing the whole motion
+
+
+@pytest.mark.parametrize("avoids_collisions", [True, False])
+def test_flip_follows_the_retract_target_and_checks_only_without_avoidance(
+    parked_daisy_world: World, tmp_path: Path, avoids_collisions: bool
+):
+    """
+    With a retract target, the flip retreats there, and checks its path for collisions
+    only when it does not flip with collision avoidance on.
+    """
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        replans_on_stagnation=True,
+        retract_target=RetractTarget.WHOLE_MOTION,
+        elbow_flip=ElbowFlipSettings(avoids_collisions=avoids_collisions),
+    )
+    robot = _robot(parked_daisy_world)
+    recovery = trial._recovery()
+
+    step = recovery.recovery_step(
+        replanned=ReplannedGoal(
+            goal=CartesianPose(
+                tip_link=robot.right_arm.end_effector.tool_frame,
+                goal_pose=Pose(reference_frame=parked_daisy_world.root),
+            ),
+            arm=robot.right_arm,
+            robot=robot,
+            world=parked_daisy_world,
+        ),
+        parameters=trial.replanning_parameters,
+        replanning_log=ReplanningLog(
+            path=tmp_path / "log.jsonl", trial=0, motion_tracker=ActiveMotionTracker()
+        ),
+    )
+
+    assert trial._retreat() == RetractTarget.WHOLE_MOTION.retreat(
+        parameters=trial.replanning_parameters
+    )
+    assert recovery.avoids_collisions == avoids_collisions
+    assert step.checks_collisions == (not avoids_collisions)

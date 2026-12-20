@@ -5,7 +5,7 @@ stuck motion by turning the shoulder pan joint.
 
 from __future__ import annotations
 
-from math import pi
+from math import ceil, pi
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +16,7 @@ from coraplex.plans.plan_transformation import PlanRewriting
 from cramph.composites import Parallel, Sequence, StoppedWhenTrue
 from cramph.context import StatechartContext
 from cramph.data_types import ObservationStateValue
+from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from experiments.daisy_cable_replanning.collisions import (
     ActiveMotionTracker,
@@ -47,7 +48,9 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
     RetractTarget,
     RetractToLastSafeJointState,
     ShoulderPanTurnRecovery,
+    StalledClearOfCollisions,
     Stalling,
+    StallingClearOfCollisions,
 )
 from experiments.daisy_cable_replanning.shoulder_pan_turn import (
     ShoulderPanTurnPath,
@@ -58,8 +61,10 @@ from experiments.daisy_cable_replanning.trials import (
     Command,
     TrialFiles,
 )
+from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList, JointState
 from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.collision_checking.collision_matrix import (
     CollisionCheck,
@@ -250,6 +255,125 @@ def test_near_contact_trigger_checks_the_arm_pairs_at_the_trigger_distance(
     }
 
 
+# %% stall clear of collisions
+
+
+def _held_back_stall_monitor(
+    world: World, clearance: float
+) -> StalledClearOfCollisions:
+    """
+    :return: The monitor of the stall-clear-of-collisions trigger of a pose goal of the
+        right arm that a stronger task holds where it is, after the stall timeout ran
+        out twice.
+    """
+    robot = _robot(world)
+    parameters = ReplanningParameters()
+    goal = _right_arm_goal(world)
+    monitor = StallingClearOfCollisions(clearance=clearance).monitor(
+        replanned=ReplannedGoal(
+            goal=goal, arm=robot.right_arm, robot=robot, world=world
+        ),
+        parameters=parameters,
+    )
+    motion_control = MotionControl()
+    executor = StatechartExecutor(
+        context=StatechartContext(world=world), extensions=[motion_control]
+    )
+    statechart = Statechart(context=executor.context)
+    statechart.add_node(node=goal)
+    statechart.add_node(node=monitor)
+    statechart.add_node(
+        node=JointPositionList(
+            goal_state=JointState.from_mapping(
+                {
+                    connection: connection.position
+                    for connection in robot.right_arm.active_connections
+                }
+            ),
+            name="holding back",
+            weight=goal.weight * 100,
+        )
+    )
+    executor.compile(statechart=statechart)
+    control_cycle = motion_control.qp_controller_config.control_time_step
+    for _ in range(
+        2 * ceil(parameters.stagnation_timeout / control_cycle.total_seconds())
+    ):
+        executor.tick()
+    return monitor
+
+
+@pytest.mark.parametrize(
+    "clearance, observation",
+    [(0.0, ObservationStateValue.TRUE), (10.0, ObservationStateValue.FALSE)],
+)
+def test_stall_counts_only_while_no_pair_of_the_arm_is_close(
+    parked_daisy_world: World, clearance: float, observation: ObservationStateValue
+):
+    """
+    A held-back goal of the parked arm stalls clear of collisions unless the clearance
+    makes every pair close.
+    """
+    monitor = _held_back_stall_monitor(parked_daisy_world, clearance)
+
+    assert monitor.stalled.observation_state == ObservationStateValue.TRUE
+    assert monitor.observation_state == observation
+
+
+def test_stall_clear_of_collisions_checks_the_buffer_zones_plus_the_clearance(
+    parked_daisy_world: World,
+):
+    """
+    A pair counts as close within Giskard's buffer zone of the pair plus the clearance.
+    """
+    robot = _robot(parked_daisy_world)
+    trigger = StallingClearOfCollisions(clearance=0.02)
+    manager = parked_daisy_world.collision_manager
+
+    monitor = trigger.monitor(
+        replanned=ReplannedGoal(
+            goal=_right_arm_goal(parked_daisy_world),
+            arm=robot.right_arm,
+            robot=robot,
+            world=parked_daisy_world,
+        ),
+        parameters=ReplanningParameters(),
+    )
+
+    checks = monitor.near_collision.contact_pairs.collision_checks
+    assert checks
+    assert all(
+        check.distance
+        == manager.get_buffer_zone_distance(check.body_a, check.body_b)
+        + trigger.clearance
+        for check in checks
+    )
+
+
+def test_trial_adds_the_stall_clear_of_collisions_trigger_after_the_others(
+    tmp_path: Path,
+):
+    """
+    A trial asked to stop on stalls clear of collisions adds that trigger to the others.
+    """
+    trial = CableDemoTrial(
+        number=0,
+        seed=0,
+        files=TrialFiles(directory=tmp_path, number=0),
+        replans_on_stagnation=True,
+        replans_on_contact=True,
+        replans_on_stall_clear_of_collisions=True,
+    )
+
+    (transformation,) = trial._plan_transformations(ActiveMotionTracker())
+
+    assert [type(trigger) for trigger in transformation.triggers] == [
+        Stalling,
+        NearContact,
+        StallingClearOfCollisions,
+    ]
+
+
 # %% retracing the whole motion
 
 
@@ -373,6 +497,7 @@ def test_trial_command_line_carries_contact_and_shoulder_pan_turn(
         files=TrialFiles(directory=tmp_path, number=0),
         replans_on_stagnation=True,
         replans_on_contact=True,
+        replans_on_stall_clear_of_collisions=True,
         retract_target=RetractTarget.WHOLE_MOTION,
         shoulder_pan_turn=settings,
         replanning_parameters=parameters,
@@ -382,6 +507,7 @@ def test_trial_command_line_carries_contact_and_shoulder_pan_turn(
     )
 
     assert arguments.replans_on_contact
+    assert arguments.replans_on_stall_clear_of_collisions
     assert arguments.retract_target == RetractTarget.WHOLE_MOTION
     assert _shoulder_pan_turn(arguments) == settings
     assert _replanning_parameters(arguments) == parameters

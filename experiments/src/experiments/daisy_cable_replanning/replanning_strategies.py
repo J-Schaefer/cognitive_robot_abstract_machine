@@ -11,12 +11,13 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 
+import krrood.symbolic_math.symbolic_math as sm
 import numpy as np
 from coraplex.plans.plan_transformation import RecoveryByInsertion
 from cramph.composites import Parallel, StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
-from cramph.node import EndedByOwner, StatechartNode
+from cramph.node import CompositeNode, EndedByOwner, NodeArtifacts, StatechartNode
 from experiments.daisy_cable_replanning.collisions import IllegalJointStateDatabase
 from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipPath
 from experiments.daisy_cable_replanning.exceptions import (
@@ -168,6 +169,76 @@ class NearContact(ReplanningTrigger):
                     )
                     for check in planned_pairs.collision_checks
                 }
+            ),
+        )
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class StalledClearOfCollisions(EndedByOwner, CompositeNode):
+    """
+    Observes True while :attr:`stalled` observes True and no pair of :attr:`near_collision`
+    is closer than its distance: a stall that collision avoidance does not explain.
+    """
+
+    stalled: Stalled
+    """
+    The monitor of the goal's stall.
+    """
+
+    near_collision: ArmNearContact
+    """
+    The monitor observing True while a pair of the arm's bodies is close.
+    """
+
+    def expand(self) -> None:
+        """
+        Differs from :meth:`~cramph.node.CompositeNode.expand` in adding both monitors
+        as children.
+        """
+        self._add_child_to_statechart(node=self.stalled)
+        self._add_child_to_statechart(node=self.near_collision)
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.build_artifacts` in observing
+        the stall only while no pair is close.
+        """
+        return NodeArtifacts(
+            observation=sm.logic_and(
+                self.stalled.observes_true,
+                sm.logic_not(self.near_collision.observes_true),
+            )
+        )
+
+
+@dataclass(kw_only=True)
+class StallingClearOfCollisions(ReplanningTrigger):
+    """
+    The goal stalls as with :class:`Stalling` while every pair of the arm's bodies keeps
+    Giskard's buffer zone plus :attr:`clearance`.
+
+    Collision avoidance cannot cause such a stall; on the real robot, something the
+    model does not know holds the arm, such as the cable caught somewhere.
+    """
+
+    clearance: float = 0.0
+    """
+    Distance in metres on top of each pair's buffer zone within which a pair counts as
+    close.
+    """
+
+    def monitor(
+        self, *, replanned: ReplannedGoal, parameters: ReplanningParameters
+    ) -> StalledClearOfCollisions:
+        return StalledClearOfCollisions(
+            name="stalled clear of collisions",
+            stalled=Stalling().monitor(replanned=replanned, parameters=parameters),
+            near_collision=ArmNearContact(
+                name="collision close",
+                connections=replanned.arm.active_connections,
+                contact_pairs=replanned.buffer_zone_collision_matrix(
+                    parameters=parameters, clearance=self.clearance
+                ),
             ),
         )
 
@@ -368,27 +439,12 @@ class RetraceToLastClearJointState(Retreat):
         parameters: ReplanningParameters,
         trigger_monitors: list[StatechartNode],
     ) -> RetreatPlan:
-        manager = replanned.world.collision_manager
-        planned_pairs = replanned.path_planner(
-            parameters,
-            IllegalJointStateDatabase.for_daisy_arms().joint_configurations(
-                replanned.world
-            ),
-        ).collision_matrix()
         path = PathSinceLastClearJointState(
             name="path since last clear joint state",
             connections=replanned.arm.active_connections,
             waypoint_spacing=parameters.waypoint_spacing,
-            clearances=CollisionMatrix(
-                {
-                    CollisionCheck(
-                        check.body_a,
-                        check.body_b,
-                        manager.get_buffer_zone_distance(check.body_a, check.body_b)
-                        + parameters.retract_clearance,
-                    )
-                    for check in planned_pairs.collision_checks
-                }
+            clearances=replanned.buffer_zone_collision_matrix(
+                parameters=parameters, clearance=parameters.retract_clearance
             ),
         )
         return RetreatPlan(
@@ -514,7 +570,7 @@ class PlannedPathRecovery(Recovery):
 class ElbowFlipRecovery(Recovery):
     """
     Flipping the elbow to its other side, with the tool frame back where it was, along a
-    straight joint path checked to be free of collisions.
+    straight joint path checked to be free of collisions unless Giskard avoids them.
     """
 
     joint_limit_margin: float
@@ -536,6 +592,7 @@ class ElbowFlipRecovery(Recovery):
             joint_limit_margin=self.joint_limit_margin,
             parameters=parameters,
             replanning_log=replanning_log,
+            checks_collisions=not self.avoids_collisions,
         )
 
 
