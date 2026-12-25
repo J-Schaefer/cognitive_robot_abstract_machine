@@ -50,7 +50,9 @@ from cramph.composites import Sequence
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
     VizMarkerPublisher,
@@ -106,7 +108,7 @@ class CableWorkcellMesh(Enum):
         """
         :return: The name the parsed mesh body carries in the world.
         """
-        return PrefixedName(self.value.name)
+        return PrefixedName(name=self.value.name)
 
 
 @dataclass(frozen=True)
@@ -205,14 +207,16 @@ class CableWorkcell:
             the scoop to put the fingers around the cable next to the post.
         :return: The workcell in the world.
         """
-        posts = world.get_bodies_by_name(CableWorkcellMesh.CABLE_POST.body_name)
+        posts = world.get_bodies_by_name(name=CableWorkcellMesh.CABLE_POST.body_name)
         post = posts[0] if posts else cls._add_post(world, robot, layout)
-        hangers = world.get_bodies_by_name(CableWorkcellMesh.CABLE_HANGER.body_name)
+        hangers = world.get_bodies_by_name(
+            name=CableWorkcellMesh.CABLE_HANGER.body_name
+        )
         hanger = hangers[0] if hangers else cls._add_hanger(world, post, layout)
         # TODO: Figure out how to respawn the cable at a new position
         with world.modify_world():
             cable = Cable.create_with_new_body_in_world(
-                name=PrefixedName("cable"),
+                name=PrefixedName(name="cable"),
                 world=world,
                 hanging_from=hanger,
                 length=layout.cable_length,
@@ -220,10 +224,10 @@ class CableWorkcell:
                 mount_offset_y=layout.cable_mount_offset_y,
             )
             world.collision_manager.add_ignore_collision_rule(
-                AllowCollisionForBodies(allowed_collision_bodies={cable.root})
+                rule=AllowCollisionForBodies(bodies={cable.root})
             )
             world.collision_manager.extend_default_rules(
-                [
+                rules=[
                     AvoidCollisionBetweenGroups(
                         buffer_zone_distance=arm_buffer_zone_distance,
                         violated_distance=0.0,
@@ -231,7 +235,7 @@ class CableWorkcell:
                             body
                             for arm in robot.all_arms
                             for body in world.get_kinematic_structure_entities_of_branch(
-                                arm.active_connections[0].child
+                                root=arm.active_connections[0].child
                             )
                             if isinstance(body, Body) and body.has_collision()
                         ],
@@ -250,7 +254,7 @@ class CableWorkcell:
             world,
             CableWorkcellMesh.CABLE_POST,
             robot.root,
-            HomogeneousTransformationMatrix.from_xyz_rpy(
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 x=layout.post_x,
                 y=layout.post_y,
                 z=layout.post_z,
@@ -269,7 +273,7 @@ class CableWorkcell:
             world,
             CableWorkcellMesh.CABLE_HANGER,
             post,
-            HomogeneousTransformationMatrix.from_xyz_rpy(
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 y=layout.hanger_height_on_post,
                 z=layout.hanger_distance_from_post,
                 roll=-pi / 2,
@@ -282,7 +286,7 @@ class CableWorkcell:
         world: World,
         mesh: CableWorkcellMesh,
         parent: Body,
-        parent_T_mesh: HomogeneousTransformationMatrix,
+        parent_T_mesh: HomogeneousTransformationMatrix3Dimensional,
     ) -> Body:
         """
         :return: The root body of the mesh, newly fixed to the parent.
@@ -291,8 +295,8 @@ class CableWorkcell:
         mesh_root = mesh_world.root
         with world.modify_world():
             world.merge_world(
-                mesh_world,
-                FixedConnection(
+                other=mesh_world,
+                root_connection=FixedConnection(
                     parent=parent,
                     child=mesh_root,
                     parent_T_connection_expression=parent_T_mesh,
@@ -366,15 +370,19 @@ class CableDemoPlans:
         return Sequence(
             nodes=[
                 self._both_grippers(
-                    lambda gripper: gripper.default_configuration(GripperState.OPEN)
+                    lambda gripper: gripper.default_configuration(
+                        state_type=GripperState.OPEN
+                    )
                 ),
                 self._both_grippers(
-                    lambda gripper: gripper.default_configuration(GripperState.CLOSE)
+                    lambda gripper: gripper.default_configuration(
+                        state_type=GripperState.CLOSE
+                    )
                 ),
                 self._both_grippers(
                     lambda gripper: GriplinkPresetConfiguration.from_state_type(
-                        gripper,
-                        GripperState.OPEN,
+                        end_effector=gripper,
+                        state_type=GripperState.OPEN,
                         grip_preset=GriplinkGripPreset.PRESET_0,
                     )
                 ),
@@ -382,8 +390,8 @@ class CableDemoPlans:
                 # TODO Move this motion to the CableGraspAction and add generic version depending on the arm
                 self._both_grippers(
                     lambda gripper: GriplinkFlexConfiguration.from_state_type(
-                        gripper,
-                        GripperState.FLEXCLOSE,
+                        end_effector=gripper,
+                        state_type=GripperState.FLEXCLOSE,
                         grip_position=0.07,
                         grip_velocity=0.3,
                     )
@@ -443,7 +451,9 @@ class CableDemoPlans:
         """
         return Sequence(
             nodes=[
-                SetGripperAction(configuration=configuration_of(arm.end_effector))
+                SetGripperAction(
+                    gripper_configuration=configuration_of(arm.end_effector)
+                )
                 for arm in (self.robot.left_arm, self.robot.right_arm)
             ]
         )
@@ -461,17 +471,19 @@ if __name__ == "__main__":
     print(f"Running with: {executor_type.__name__}")
 
     # %% Robot and World Setup
-    ros_session = RobotDemonstrationRosSession.start("daisy_cable_demo_node")
+    ros_session = RobotDemonstrationRosSession.start(node_name="daisy_cable_demo_node")
     if issubclass(executor_type, SimulatedPlanExecutor):
         world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
-        DAiSy.from_world(world)
+        DAiSy.from_world(world=world)
         VizMarkerPublisher(_world=world, node=ros_session.node)
     else:
         world = ros_session.fetch_world()
         WorldSynchronizer(_world=world, node=ros_session.node)
         ModelReloadSynchronizer(_world=world, node=ros_session.node)
 
-    robot_view = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot_view = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[
+        0
+    ]
     workcell = CableWorkcell.find_or_add_to(world, robot_view, CableWorkcellLayout())
     plans = CableDemoPlans(robot=robot_view, workcell=workcell)
 

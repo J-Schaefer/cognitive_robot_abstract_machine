@@ -20,8 +20,8 @@ from semantic_digital_twin.collision_checking.collision_rules import (
     AvoidCollisionBetweenGroups,
     AvoidExternalCollisions,
     AvoidSelfCollisions,
-    SelfCollisionMatrixRule,
 )
+from semantic_digital_twin.adapters.srdf import CollisionSRDF
 from semantic_digital_twin.datastructures.definitions import (
     JointName,
     GripperState,
@@ -47,7 +47,10 @@ from semantic_digital_twin.robots.robot_parts import (
     Finger,
     RobotCamera,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Vector3Dimensional,
+)
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
@@ -140,8 +143,12 @@ class DAiSyLink(StrEnum):
         return [link for link in cls if link.startswith("right_gripper")]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyLeftGripperLeftFinger(Finger):
+    """
+    The left finger of the DAiSy's left gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -150,20 +157,24 @@ class DAiSyLeftGripperLeftFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_left_finger_link"
+                branch_root=robot_root, name="left_gripper_left_finger_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_left_finger_tip_link"
+                branch_root=robot_root, name="left_gripper_left_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyLeftGripperRightFinger(Finger):
+    """
+    The right finger of the DAiSy's left gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -172,20 +183,24 @@ class DAiSyLeftGripperRightFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_right_finger_link"
+                branch_root=robot_root, name="left_gripper_right_finger_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_right_finger_tip_link"
+                branch_root=robot_root, name="left_gripper_right_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyRightGripperLeftFinger(Finger):
+    """
+    The left finger of the DAiSy's right gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -194,20 +209,24 @@ class DAiSyRightGripperLeftFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_left_finger_link"
+                branch_root=robot_root, name="right_gripper_left_finger_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_left_finger_tip_link"
+                branch_root=robot_root, name="right_gripper_left_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyRightGripperRightFinger(Finger):
+    """
+    The right finger of the DAiSy's right gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -216,23 +235,27 @@ class DAiSyRightGripperRightFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_right_finger_link"
+                branch_root=robot_root, name="right_gripper_right_finger_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_right_finger_tip_link"
+                branch_root=robot_root, name="right_gripper_right_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyLeftGripper(
     GriplinkGripper,
     HasTwoFingers[DAiSyLeftGripperLeftFinger, DAiSyLeftGripperRightFinger],
 ):
+    """
+    The left gripper of the DAiSy, commanded through Griplink.
+    """
+
     @classproperty
     def griplink_endpoints(cls) -> Mapping[GripperState, GriplinkEndpoint]:
         """
@@ -265,49 +288,53 @@ class DAiSyLeftGripper(
         carries the fingers past each other.
         """
         left_gripper_joints = [
-            self._world.get_connection_by_name(DAiSyJoint.LEFT_GRIPPER_FINGER),
+            self._world.get_connection_by_name(name=DAiSyJoint.LEFT_GRIPPER_FINGER),
         ]
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("left_gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="left_gripper_open", prefix=self.name.name),
             mapping=dict(zip(left_gripper_joints, [0.0])),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("left_gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="left_gripper_close", prefix=self.name.name),
             mapping=dict(zip(left_gripper_joints, [0.028])),
             state_type=GripperState.CLOSE,
         )
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_base_link"
+                branch_root=robot_root, name="left_gripper_base_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_gripper_tool_frame"
+                branch_root=robot_root, name="left_gripper_tool_frame"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyRightGripper(
     GriplinkGripper,
     HasTwoFingers[DAiSyRightGripperLeftFinger, DAiSyRightGripperRightFinger],
 ):
+    """
+    The right gripper of the DAiSy, commanded through Griplink.
+    """
+
     @classproperty
     def griplink_endpoints(cls) -> Mapping[GripperState, GriplinkEndpoint]:
         """
@@ -340,17 +367,17 @@ class DAiSyRightGripper(
         carries the fingers past each other.
         """
         right_gripper_joints = [
-            self._world.get_connection_by_name(DAiSyJoint.RIGHT_GRIPPER_FINGER),
+            self._world.get_connection_by_name(name=DAiSyJoint.RIGHT_GRIPPER_FINGER),
         ]
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("right_gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="right_gripper_open", prefix=self.name.name),
             mapping=dict(zip(right_gripper_joints, [0.0])),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("right_gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="right_gripper_close", prefix=self.name.name),
             mapping=dict(zip(right_gripper_joints, [0.028])),
             state_type=GripperState.CLOSE,
         )
@@ -358,36 +385,40 @@ class DAiSyRightGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_base_link"
+                branch_root=robot_root, name="right_gripper_base_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_gripper_tool_frame"
+                branch_root=robot_root, name="right_gripper_tool_frame"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyLeftArm(Arm[DAiSyLeftGripper]):
+    """
+    The left arm of the DAiSy, ending in its left gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         connections = self.active_connections
         arm_park = JointState.from_mapping(
-            name=PrefixedName("left_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="left_arm_park", prefix=self.name.name),
             mapping=dict(
                 zip(
                     connections,
@@ -407,27 +438,31 @@ class DAiSyLeftArm(Arm[DAiSyLeftGripper]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "table_center"
+                branch_root=robot_root, name="table_center"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_wrist_3_link"
+                branch_root=robot_root, name="left_wrist_3_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyRightArm(Arm[DAiSyRightGripper]):
+    """
+    The right arm of the DAiSy, ending in its right gripper.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         connections = self.active_connections
         arm_park = JointState.from_mapping(
-            name=PrefixedName("right_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="right_arm_park", prefix=self.name.name),
             mapping=dict(
                 zip(
                     connections,
@@ -447,19 +482,19 @@ class DAiSyRightArm(Arm[DAiSyRightGripper]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "table_center"
+                branch_root=robot_root, name="table_center"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_wrist_3_link"
+                branch_root=robot_root, name="right_wrist_3_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSyCamera(RobotCamera[FieldOfViewCameraModel]):
     """
     DAiSy does not currently have a dedicated camera.
@@ -475,12 +510,14 @@ class DAiSyCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=cls.create_optical_body(
-                robot_root._world.get_body_in_branch_by_name(robot_root, "camera_link"),
-                HomogeneousTransformationMatrix(),
+                mounting_body=robot_root._world.get_body_in_branch_by_name(
+                    branch_root=robot_root, name="camera_link"
+                ),
+                parent_T_optical=HomogeneousTransformationMatrix3Dimensional(),
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(horizontal_angle=1.047, vertical_angle=0.785)
@@ -491,7 +528,7 @@ class DAiSyCamera(RobotCamera[FieldOfViewCameraModel]):
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class DAiSy(AbstractRobot, HasLeftRightArm[DAiSyLeftArm, DAiSyRightArm]):
     """
     Represents two UR5 Arms mounted on a table.
@@ -537,7 +574,7 @@ class DAiSy(AbstractRobot, HasLeftRightArm[DAiSyLeftArm, DAiSyRightArm]):
         """
         return 0.005
 
-    def _setup_collision_rules(self):
+    def _setup_collision_rules(self) -> None:
         srdf_path = os.path.join(
             Path(files("semantic_digital_twin")).parent.parent,
             "resources",
@@ -545,12 +582,14 @@ class DAiSy(AbstractRobot, HasLeftRightArm[DAiSyLeftArm, DAiSyRightArm]):
             "daisy.srdf",
         )
         self._world.collision_manager.add_ignore_collision_rule(
-            SelfCollisionMatrixRule.from_collision_srdf(srdf_path, self._world)
+            rule=CollisionSRDF(srdf_file=Path(srdf_path)).load_self_collision_matrix(
+                world=self._world
+            )
         )
 
         get_body = self._world.get_body_by_name
         self._world.collision_manager.extend_default_rules(
-            [
+            rules=[
                 AvoidExternalCollisions(
                     buffer_zone_distance=self.external_buffer_zone_distance,
                     violated_distance=0.0,
@@ -564,15 +603,15 @@ class DAiSy(AbstractRobot, HasLeftRightArm[DAiSyLeftArm, DAiSyRightArm]):
                 AvoidCollisionBetweenGroups(
                     buffer_zone_distance=self.forearm_to_other_gripper_buffer_zone_distance,
                     violated_distance=0.0,
-                    body_group_a=[get_body(DAiSyLink.RIGHT_FOREARM)],
-                    body_group_b=[get_body(DAiSyLink.LEFT_GRIPPER_SIDE_CYLINDER)],
+                    body_group_a=[get_body(name=DAiSyLink.RIGHT_FOREARM)],
+                    body_group_b=[get_body(name=DAiSyLink.LEFT_GRIPPER_SIDE_CYLINDER)],
                 ),
                 *(
                     AvoidCollisionBetweenGroups(
                         buffer_zone_distance=self.forearm_to_own_gripper_buffer_zone_distance,
                         violated_distance=0.0,
-                        body_group_a=[get_body(forearm)],
-                        body_group_b=[get_body(link) for link in gripper_links],
+                        body_group_a=[get_body(name=forearm)],
+                        body_group_b=[get_body(name=link) for link in gripper_links],
                     )
                     for forearm, gripper_links in (
                         (DAiSyLink.LEFT_FOREARM, DAiSyLink.left_gripper_links()),

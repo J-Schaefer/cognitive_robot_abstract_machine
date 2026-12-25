@@ -146,8 +146,8 @@ def test_clicking_a_state_shows_it_with_the_robot(
 def test_snapshot_finds_the_contact_of_the_state_shown(
     right_forearm_touching_gripper: np.ndarray,
 ):
-    snapshot = RobotSnapshot.of_cable_workcell(
-        IllegalJointStateDatabase.for_daisy_arms().joint_names
+    snapshot = RobotSnapshot.create_with_cable_workcell(
+        joint_names=IllegalJointStateDatabase.for_daisy_arms().joint_names
     )
     contacts_parked = snapshot.contacts()
     snapshot.show(right_forearm_touching_gripper.tolist())

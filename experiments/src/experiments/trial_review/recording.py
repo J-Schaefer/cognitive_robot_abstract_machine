@@ -285,11 +285,15 @@ class TrialRecorder(TickingExecutorExtension):
         self._plan_name = name
 
     def after_compile(self, *, executor: StatechartExecutor) -> None:
+        """
+        Record the state the plan starts in, and at the first plan of a trial which
+        degrees of freedom are recorded.
+        """
         world = executor.context.world
         if not self.degree_of_freedom_names:
             degrees_of_freedom = list(world.degrees_of_freedom)
             self.degree_of_freedom_names = [str(dof.name) for dof in degrees_of_freedom]
-            self._columns = world.state.column_indices(degrees_of_freedom)
+            self._columns = world.state.column_indices(dofs=degrees_of_freedom)
         self._record_changed_attachments(world=world, time=self._plan_start_time)
         self._record_sample(world=world, time=self._plan_start_time)
 
@@ -377,7 +381,7 @@ class TrialRecorder(TickingExecutorExtension):
                 body_name=str(connection.child.name),
                 parent_name=str(connection.parent.name),
                 parent_T_body=world.compute_forward_kinematics_np(
-                    connection.parent, connection.child
+                    root=connection.parent, tip=connection.child
                 )
                 .flatten()
                 .tolist(),
@@ -418,6 +422,7 @@ class TrialRecorder(TickingExecutorExtension):
             states=[
                 NodeStatesAtTick(
                     tick_count=item.tick_count,
+                    time=item.time,
                     life_cycle_values=item.life_cycle_state.data.tolist(),
                     observation_values=item.observation_state.data.tolist(),
                     cancelling_node_index=(

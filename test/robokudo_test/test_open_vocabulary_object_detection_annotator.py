@@ -9,12 +9,11 @@ import cv2
 import numpy
 import pytest
 import torch
+from krrood_image.color import Color, NamedColor
 from py_trees.common import Status
-from semantic_digital_twin.world_description.geometry import Color
-
-from robokudo.types.cv import ColorToDepthRatio
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     DetectionResultField,
+    FixedClassOwlv2,
     OpenVocabularyObjectDetectionAnnotator,
     Owlv2ForObjectDetection,
     Owlv2Processor,
@@ -22,8 +21,10 @@ from robokudo.annotators.open_vocabulary_object_detection_annotator import (
 from robokudo.cas import CASViews
 from robokudo.pipeline import Pipeline
 from robokudo.types.annotation import Classification
+from robokudo.types.cv import ColorToDepthRatio
 from robokudo.types.scene import ObjectHypothesis
 from robokudo.utils.cv_helper import crop_image_roi
+from transformers import Owlv2Config
 
 # %% NumPy image inputs
 
@@ -49,15 +50,15 @@ def numpy_image_annotator(
     monkeypatch.setattr(
         Owlv2ForObjectDetection, "from_pretrained", MagicMock(return_value=MagicMock())
     )
-    descriptor = OpenVocabularyObjectDetectionAnnotator.Descriptor()
-    descriptor.parameters = descriptor.Parameters()
+    descriptor = OpenVocabularyObjectDetectionAnnotator.descriptor_type()
+    descriptor.parameters = descriptor.parameters_type()
     descriptor.parameters.global_with_depth = False
     annotator = OpenVocabularyObjectDetectionAnnotator(descriptor=descriptor)
     monkeypatch.setattr(annotator, "get_annotator_output_struct", MagicMock())
     pipeline = Pipeline("Detection")
     pipeline.add_child(annotator)
     image = numpy.arange(4 * 6 * 3, dtype=numpy.uint8).reshape(4, 6, 3)
-    annotator.get_cas().set(CASViews.COLOR_IMAGE, image)
+    annotator.get_cas().set(view_name=CASViews.COLOR_IMAGE, value=image)
     return annotator
 
 
@@ -67,7 +68,7 @@ def test_detector_receives_rgb_numpy_image(
     """
     Convert the stored BGR image to an RGB array for the detector.
     """
-    image = numpy_image_annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = numpy_image_annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     assert numpy_image_annotator.compute() == Status.SUCCESS
     received_image = numpy_image_annotator.processor.call_args.kwargs["images"]
     assert isinstance(received_image, numpy.ndarray)
@@ -82,7 +83,7 @@ def test_target_sizes_use_numpy_image_height_and_width(
     """
     Scale detection boxes to the image height and width, excluding channels.
     """
-    image = numpy_image_annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = numpy_image_annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     assert numpy_image_annotator.compute() == Status.SUCCESS
     target_sizes = numpy_image_annotator.processor.post_process_grounded_object_detection.call_args.kwargs[
         "target_sizes"
@@ -96,7 +97,7 @@ def test_mask_predictor_receives_original_bgr_numpy_image(
     """
     Preserve the stored BGR array when requesting a precision-mode mask.
     """
-    image = numpy_image_annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = numpy_image_annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     height, width = image.shape[:2]
     numpy_image_annotator.descriptor.parameters.precision_mode = True
     numpy_image_annotator.segment_anything_model = MagicMock()
@@ -127,7 +128,7 @@ def precision_mask_annotator(
     Configure a patterned mask and an object box offset from the image origin.
     """
     annotator = numpy_image_annotator
-    image = annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     height, width = image.shape[:2]
     annotator.descriptor.parameters.precision_mode = True
     annotator.segment_anything_model = MagicMock()
@@ -159,7 +160,9 @@ def test_precision_mask_preserves_color_coordinates(
     """
     annotator = precision_mask_annotator
     annotator.descriptor.parameters.global_with_depth = color_to_depth_ratio is not None
-    annotator.get_cas().set(CASViews.COLOR_TO_DEPTH_RATIO, color_to_depth_ratio)
+    annotator.get_cas().set(
+        view_name=CASViews.COLOR_TO_DEPTH_RATIO, value=color_to_depth_ratio
+    )
     mask = annotator.segment_anything_model.predict.return_value[
         0
     ].masks.data.cpu.return_value.numpy.return_value[0]
@@ -168,7 +171,7 @@ def test_precision_mask_preserves_color_coordinates(
     assert annotator.compute() == Status.SUCCESS
 
     object_hypothesis = annotator.get_cas().filter_annotations_by_type(
-        ObjectHypothesis
+        type_to_include=ObjectHypothesis
     )[0]
     numpy.testing.assert_array_equal(
         object_hypothesis.roi.mask,
@@ -184,7 +187,7 @@ def test_precision_mask_does_not_require_color_to_depth_ratio(
     """
     annotator = precision_mask_annotator
     annotator.descriptor.parameters.global_with_depth = True
-    annotator.get_cas().set(CASViews.COLOR_TO_DEPTH_RATIO, None)
+    annotator.get_cas().set(view_name=CASViews.COLOR_TO_DEPTH_RATIO, value=None)
 
     assert annotator.compute() == Status.SUCCESS
 
@@ -199,7 +202,8 @@ def test_precision_bounding_box_uses_segment_anything_mask_color_coordinates(
     annotator.descriptor.parameters.refine_bounding_boxes = True
     annotator.descriptor.parameters.global_with_depth = True
     annotator.get_cas().set(
-        CASViews.COLOR_TO_DEPTH_RATIO, ColorToDepthRatio(horizontal=0.5, vertical=0.5)
+        view_name=CASViews.COLOR_TO_DEPTH_RATIO,
+        value=ColorToDepthRatio(horizontal=0.5, vertical=0.5),
     )
     mask = (
         annotator.segment_anything_model.predict.return_value[
@@ -213,7 +217,7 @@ def test_precision_bounding_box_uses_segment_anything_mask_color_coordinates(
     assert annotator.compute() == Status.SUCCESS
 
     object_hypothesis = annotator.get_cas().filter_annotations_by_type(
-        ObjectHypothesis
+        type_to_include=ObjectHypothesis
     )[0]
     assert object_hypothesis.roi.roi.as_tuple() == expected_rectangle
 
@@ -228,7 +232,7 @@ def test_detect_objects_creates_classified_hypotheses_without_publishing(
     Return classified detections while leaving publication to compute.
     """
     annotator = numpy_image_annotator
-    image = annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     height, width = image.shape[:2]
     result = {
         DetectionResultField.BOXES: torch.Tensor([[1, 1, width - 1, height - 1]]),
@@ -237,7 +241,7 @@ def test_detect_objects_creates_classified_hypotheses_without_publishing(
     }
     annotator.processor.post_process_grounded_object_detection.return_value = [result]
 
-    hypotheses = annotator.detect_objects(image)
+    hypotheses = annotator.detect_objects(image=image)
 
     assert len(hypotheses) == 1
     classification = hypotheses[0].annotations[0]
@@ -263,7 +267,7 @@ def test_predict_mask_returns_full_color_resolution_byte_mask(
     resizing.
     """
     annotator = precision_mask_annotator
-    image = annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     box = annotator.processor.post_process_grounded_object_detection.return_value[0][
         DetectionResultField.BOXES
     ][0].tolist()
@@ -272,7 +276,7 @@ def test_predict_mask_returns_full_color_resolution_byte_mask(
     ].masks.data.cpu.return_value.numpy.return_value[0]
     expected_mask = source_mask * numpy.iinfo(numpy.uint8).max
 
-    mask = annotator.predict_mask(image, box)
+    mask = annotator.predict_mask(image=image, box=box)
 
     assert mask.dtype == numpy.uint8
     numpy.testing.assert_array_equal(mask, expected_mask)
@@ -283,12 +287,12 @@ def test_predict_mask_returns_full_color_resolution_byte_mask(
     list(
         enumerate(
             (
-                Color.BLUE(),
-                Color.GREEN(),
-                Color.RED(),
-                Color.MAGENTA(),
-                Color.CYAN(),
-                Color.BLUE(),
+                NamedColor.BLUE.color,
+                NamedColor.GREEN.color,
+                NamedColor.RED.color,
+                NamedColor.MAGENTA.color,
+                NamedColor.CYAN.color,
+                NamedColor.BLUE.color,
             )
         )
     ),
@@ -302,18 +306,22 @@ def test_visualize_objects_draws_roi_mask_without_mutating_source(
     Render foreground pixels in the object ROI on a separate image.
     """
     annotator = precision_mask_annotator
-    image = annotator.get_cas().get(CASViews.COLOR_IMAGE)
+    image = annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
     original_image = image.copy()
-    hypotheses = annotator.detect_objects(image)
+    hypotheses = annotator.detect_objects(image=image)
     object_hypothesis = hypotheses[0]
 
-    visualization = annotator.visualize_objects(image, hypotheses * (mask_index + 1))
+    visualization = annotator.visualize_objects(
+        image=image, object_hypotheses=hypotheses * (mask_index + 1)
+    )
 
     foreground = object_hypothesis.roi.mask == numpy.iinfo(numpy.uint8).max
     image_region = crop_image_roi(visualization, object_hypothesis.roi)
     numpy.testing.assert_array_equal(
         image_region[foreground] / numpy.iinfo(numpy.uint8).max,
-        numpy.broadcast_to(color.to_rgb()[::-1], image_region[foreground].shape),
+        numpy.broadcast_to(
+            color.to_red_green_blue()[::-1], image_region[foreground].shape
+        ),
     )
     numpy.testing.assert_array_equal(image, original_image)
 
@@ -386,14 +394,87 @@ def test_precision_mode_loads_segmentation_model(
         "robokudo.annotators.open_vocabulary_object_detection_annotator.SegmentAnythingModel",
         constructor,
     )
-    descriptor = OpenVocabularyObjectDetectionAnnotator.Descriptor()
+    descriptor = OpenVocabularyObjectDetectionAnnotator.descriptor_type()
     descriptor.parameters.precision_mode = True
     annotator = OpenVocabularyObjectDetectionAnnotator(
-        numpy_image_annotator.name, descriptor
+        name=numpy_image_annotator.name, descriptor=descriptor
     )
     assert annotator.name == numpy_image_annotator.name
     assert annotator.descriptor is descriptor
     assert annotator.segment_anything_model is constructor.return_value
     constructor.assert_called_once_with(
         descriptor.parameters.segment_anything_model_path
+    )
+
+
+# %% Precomputed classes
+
+
+@pytest.fixture
+def small_detection_configuration() -> Owlv2Config:
+    """
+    :return: The configuration of an OWLv2 model small enough to run in a test.
+    """
+    layers = {
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+    }
+    return Owlv2Config(
+        text_config={**layers, "vocab_size": 100, "max_position_embeddings": 16},
+        vision_config={**layers, "image_size": 64, "patch_size": 16},
+        projection_dim=32,
+    )
+
+
+def test_precomputed_classes_give_the_detections_of_the_original_model(
+    small_detection_configuration: Owlv2Config,
+) -> None:
+    """
+    Encoding the text of the classes once changes neither the boxes nor the scores.
+    """
+    torch.manual_seed(0)
+    original = Owlv2ForObjectDetection(small_detection_configuration).eval()
+    model = FixedClassOwlv2(small_detection_configuration).eval()
+    model.load_state_dict(original.state_dict())
+    class_count, token_count = 3, 16
+    input_ids = torch.randint(1, 99, (class_count, token_count))
+    attention_mask = torch.ones_like(input_ids)
+    pixel_values = torch.randn(2, 3, 64, 64)
+    model.set_classes(input_ids=input_ids, attention_mask=attention_mask)
+
+    with torch.no_grad():
+        expected = original(
+            input_ids=input_ids.repeat(2, 1),
+            pixel_values=pixel_values,
+            attention_mask=attention_mask.repeat(2, 1),
+        )
+        detections = model(pixel_values=pixel_values)
+
+    torch.testing.assert_close(detections.logits, expected.logits)
+    torch.testing.assert_close(detections.pred_boxes, expected.pred_boxes)
+
+
+def test_all_objects_of_an_image_are_segmented_together(
+    precision_mask_annotator: OpenVocabularyObjectDetectionAnnotator,
+) -> None:
+    """
+    Every box gets its own mask out of a single prediction.
+    """
+    annotator = precision_mask_annotator
+    image = annotator.get_cas().get(view_name=CASViews.COLOR_IMAGE)
+    height, width = image.shape[:2]
+    boxes = [[0.0, 0.0, 2.0, 2.0], [1.0, 1.0, width - 1.0, height - 1.0]]
+    masks = numpy.stack([numpy.zeros((height, width)), numpy.ones((height, width))])
+    annotator.segment_anything_model.predict.return_value[
+        0
+    ].masks.data.cpu.return_value.numpy.return_value = masks
+
+    predicted_masks = annotator.predict_masks(image=image, boxes=boxes)
+
+    annotator.segment_anything_model.predict.assert_called_once()
+    assert annotator.segment_anything_model.predict.call_args.kwargs["bboxes"] == boxes
+    numpy.testing.assert_array_equal(
+        predicted_masks, masks * numpy.iinfo(numpy.uint8).max
     )

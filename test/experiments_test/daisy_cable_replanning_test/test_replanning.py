@@ -36,7 +36,7 @@ from experiments.daisy_cable_replanning.trials import (
     TrialNoise,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.robots.griplink_gripper import GriplinkFlexConfiguration
@@ -55,7 +55,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _robot(world: World) -> DAiSy:
-    return world.get_semantic_annotations_by_type(DAiSy)[0]
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
 
 
 def _record(
@@ -74,7 +74,9 @@ def _record(
         trial=0,
         joint_names=database.joint_names,
     )
-    connections = [world.get_connection_by_name(name) for name in database.joint_names]
+    connections = [
+        world.get_connection_by_name(name=name) for name in database.joint_names
+    ]
     with world.batch_state_changes():
         for connection, position in zip(connections, positions):
             connection.position = position
@@ -163,7 +165,10 @@ def _planner_around(world: World, illegal: np.ndarray) -> JointSpacePlanner:
         robot=robot,
         arm=robot.right_arm,
         ignored_bodies={
-            cable.root for cable in world.get_semantic_annotations_by_type(Cable)
+            cable.root
+            for cable in world.get_semantic_annotations_by_type(
+                semantic_annotation_type=Cable
+            )
         },
         illegal_configurations=configurations,
         parameters=parameters,
@@ -244,7 +249,7 @@ def test_scoop_arm_target_has_a_goal_configuration_the_planner_accepts(
         arm=scoop_arm,
         root=robot.root,
         parameters=parameters,
-    ).configurations_reaching(pose)
+    ).configurations_reaching(pose=pose)
     planner = JointSpacePlanner(
         world=parked_daisy_world,
         robot=robot,
@@ -286,7 +291,7 @@ def _tool_center_point_goals_by_grip(
     goals = []
     for step in action.nodes:
         if isinstance(step, SetGripperAction):
-            configuration = step.configuration
+            configuration = step.gripper_configuration
             if (
                 isinstance(configuration, GriplinkFlexConfiguration)
                 and configuration.grip_position
@@ -316,7 +321,7 @@ def test_grasp_replans_the_motions_with_one_gripper_on_the_cable_and_at_clear_sc
 
     goals = _tool_center_point_goals_by_grip(grasp, holding_end_effectors=set())
     at_clear_scoop_pose = [
-        goal.tip_link is scoop_arm.end_effector.tool_frame
+        goal.kinematic_chain.tip is scoop_arm.end_effector.tool_frame
         and goal.goal_pose.position.to_np() == pytest.approx(clear_scoop_position)
         for goal, _ in goals
     ]
@@ -334,7 +339,9 @@ def test_regrasp_replans_exactly_the_motions_with_one_gripper_on_the_cable(
     plans, workcell = _cable_demo_plans(parked_daisy_world)
     holding_gripper = _robot(parked_daisy_world).left_arm.end_effector
     with parked_daisy_world.modify_world():
-        parked_daisy_world.move_branch(workcell.cable.root, holding_gripper.tool_frame)
+        parked_daisy_world.move_branch(
+            branch_root=workcell.cable.root, new_parent=holding_gripper.tool_frame
+        )
     regrasp = expand(plans.regrasp(), robot_extensions(_robot(parked_daisy_world)))
 
     goals = _tool_center_point_goals_by_grip(
@@ -455,7 +462,7 @@ def test_planner_leaves_a_cable_unchecked(parked_daisy_world: World):
     gripper = robot.right_arm.end_effector
     with parked_daisy_world.modify_world():
         cable = Cable.create_with_new_body_in_world(
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             world=parked_daisy_world,
             hanging_from=gripper.tool_frame,
             length=0.1,
@@ -488,7 +495,7 @@ def test_probe_counts_only_pairs_closer_than_their_distance(parked_daisy_world: 
     closest = min(
         contact.distance
         for contact in parked_daisy_world.collision_manager.collision_detector.check_collisions(
-            far
+            collision_matrix=far
         ).contacts
     )
     positions = np.array([connection.position for connection in connections])
@@ -509,7 +516,7 @@ def test_probe_counts_only_pairs_closer_than_their_distance(parked_daisy_world: 
 # %% goal configurations
 
 
-def _tool_frame_pose_at(world: World, positions: np.ndarray) -> Pose:
+def _tool_frame_pose_at(world: World, positions: np.ndarray) -> Pose3Dimensional:
     """
     :return: The pose of the right tool frame with the right arm at the positions.
     """
@@ -534,7 +541,7 @@ def test_goal_configurations_put_the_tool_frame_at_the_pose(
         parameters=ReplanningParameters(goal_seeds=4),
     )
 
-    configurations = sampler.configurations_reaching(pose)
+    configurations = sampler.configurations_reaching(pose=pose)
 
     assert configurations != []
     for configuration in configurations:

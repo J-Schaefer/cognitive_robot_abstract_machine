@@ -47,7 +47,8 @@ from experiments.daisy_cable_replanning.trials import (
 )
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.collision_checking.collision_matrix import (
     CollisionCheck,
     CollisionMatrix,
@@ -68,13 +69,13 @@ pytestmark = pytest.mark.skipif(
 def test_arm_pairs_ignore_temporary_rules_allowing_the_arm_to_collide(
     parked_daisy_world: World,
 ):
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     pairs = ArmCollisionPairs(world=parked_daisy_world, robot=robot)
     checked_before = pairs.collision_matrix_of(robot.right_arm, 0.0).collision_checks
     parked_daisy_world.collision_manager.add_temporary_rule(
-        AllowCollisionForBodies(
-            allowed_collision_bodies=pairs.bodies_of_arm[robot.right_arm]
-        )
+        rule=AllowCollisionForBodies(bodies=pairs.bodies_of_arm[robot.right_arm])
     )
 
     checked_after = pairs.collision_matrix_of(robot.right_arm, 0.0).collision_checks
@@ -91,14 +92,16 @@ def _clearance_tracker(world: World, clearance: float) -> PathSinceLastClearJoin
     :return: A tracker of the right arm that counts a joint state as clear while every
         pair of the arm's bodies keeps the clearance.
     """
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     pairs = ArmCollisionPairs(world=world, robot=robot)
     return PathSinceLastClearJointState(
         name="path since last clear joint state",
         connections=robot.right_arm.active_connections,
         clearances=CollisionMatrix(
-            {
-                CollisionCheck(check.body_a, check.body_b, clearance)
+            collision_checks={
+                CollisionCheck(
+                    body_a=check.body_a, body_b=check.body_b, distance=clearance
+                )
                 for check in pairs.collision_matrix_of(
                     robot.right_arm, clearance
                 ).collision_checks
@@ -180,7 +183,9 @@ def test_retract_follows_the_path_back_to_the_last_clear_joint_state(
 def test_path_since_motion_start_keeps_the_whole_path_while_the_arm_is_clear(
     parked_daisy_world: World,
 ):
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     tracker = PathSinceMotionStart(
         name="path since motion start",
         connections=robot.right_arm.active_connections,
@@ -237,10 +242,14 @@ def test_stagnation_replanning_puts_a_copy_of_the_goal_under_failure_handling(
     """
     Every retract target keeps the goal's pose and tool frame under failure handling.
     """
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     original = CartesianPose(
-        tip_link=robot.right_arm.end_effector.tool_frame,
-        goal_pose=Pose(reference_frame=parked_daisy_world.root),
+        kinematic_chain=KinematicChain(
+            root=parked_daisy_world.root, tip=robot.right_arm.end_effector.tool_frame
+        ),
+        goal_pose=Pose3Dimensional(reference_frame=parked_daisy_world.root),
     )
     plan = Sequence(nodes=[original])
     transformation = _stagnation_replanning(
@@ -258,14 +267,14 @@ def test_stagnation_replanning_puts_a_copy_of_the_goal_under_failure_handling(
     statechart = Statechart(context=executor.context)
     statechart.add_node(node=plan)
 
-    executor.prepare(statechart)
+    executor.prepare(statechart=statechart)
 
     (handled,) = plan.nodes
     goals = [node for node in plan.descendants if isinstance(node, CartesianPose)]
     assert type(handled) is HandledOnFailure
     assert [goal in handled.descendants for goal in goals] == [True]
-    assert [(goal.goal_pose, goal.tip_link) for goal in goals] == [
-        (original.goal_pose, original.tip_link)
+    assert [(goal.goal_pose, goal.kinematic_chain.tip) for goal in goals] == [
+        (original.goal_pose, original.kinematic_chain.tip)
     ]
 
 
@@ -281,12 +290,17 @@ def test_stall_waits_for_the_chosen_arm_joints(
     """
     The stall trigger waits for the joints the parameters name.
     """
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     plan = Sequence(
         nodes=[
             CartesianPose(
-                tip_link=robot.right_arm.end_effector.tool_frame,
-                goal_pose=Pose(reference_frame=parked_daisy_world.root),
+                kinematic_chain=KinematicChain(
+                    root=parked_daisy_world.root,
+                    tip=robot.right_arm.end_effector.tool_frame,
+                ),
+                goal_pose=Pose3Dimensional(reference_frame=parked_daisy_world.root),
             )
         ]
     )
@@ -307,7 +321,7 @@ def test_stall_waits_for_the_chosen_arm_joints(
     statechart = Statechart(context=executor.context)
     statechart.add_node(node=plan)
 
-    executor.prepare(statechart)
+    executor.prepare(statechart=statechart)
 
     (stalled,) = [node for node in plan.descendants if isinstance(node, Stalled)]
     joints = {
@@ -328,7 +342,7 @@ def test_stall_waits_for_the_chosen_arm_joints(
         ],
     }[stall_watched_joints]
     assert stalled.moving_degrees_of_freedom == [
-        parked_daisy_world.get_connection_by_name(joint).dof for joint in joints
+        parked_daisy_world.get_connection_by_name(name=joint).dof for joint in joints
     ]
     assert stalled.standstill_velocity == parameters.joint_standstill_velocity
 
@@ -347,7 +361,9 @@ def test_the_executor_of_a_trial_waits_for_the_joints_of_both_arms(
     stall_watched_joints: StallWatchedJoints | None,
     executor_watched_joints: StallWatchedJoints,
 ):
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     trial = CableDemoTrial(
         number=0,
         seed=0,
@@ -387,13 +403,18 @@ def test_a_goal_that_does_not_allow_replanning_is_left_as_it_is(
     """
     A goal that forbids replanning is not rewritten.
     """
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     transformation = _stagnation_replanning(tmp_path, ReplanningParameters())
 
     assert not transformation.is_applicable(
-        CartesianPose(
-            tip_link=robot.right_arm.end_effector.tool_frame,
-            goal_pose=Pose(reference_frame=parked_daisy_world.root),
+        plan_node=CartesianPose(
+            kinematic_chain=KinematicChain(
+                root=parked_daisy_world.root,
+                tip=robot.right_arm.end_effector.tool_frame,
+            ),
+            goal_pose=Pose3Dimensional(reference_frame=parked_daisy_world.root),
             allow_replanning=False,
         )
     )

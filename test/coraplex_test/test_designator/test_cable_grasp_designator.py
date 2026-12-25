@@ -18,7 +18,9 @@ def test_cable_grasp_attaches_cable_to_end_effector(
 ):
     world, view, extensions = mutable_cable_hanger_world
 
-    cable_annotations = world.get_semantic_annotations_by_type(Cable)
+    cable_annotations = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
     assert len(cable_annotations) == 1
     cable_annotation = cable_annotations[0]
 
@@ -26,7 +28,7 @@ def test_cable_grasp_attaches_cable_to_end_effector(
     run_plan(
         CableGraspAction(
             cable_annotation=cable_annotation,
-            hanger_body=world.get_body_by_name(PrefixedName("hanger")),
+            hanger_body=world.get_body_by_name(name=PrefixedName(name="hanger")),
             grasp_offset=0.1,
             front_offset=0.1,
         ),
@@ -39,15 +41,15 @@ def test_cable_grasp_attaches_cable_to_end_effector(
     cable_body = cable_annotation.root
     attached_to_left = (
         world.get_connection(
-            left_arm.end_effector.tool_frame,
-            cable_body,
+            parent=left_arm.end_effector.tool_frame,
+            child=cable_body,
         )
         is not None
     )
     attached_to_right = (
         world.get_connection(
-            right_arm.end_effector.tool_frame,
-            cable_body,
+            parent=right_arm.end_effector.tool_frame,
+            child=cable_body,
         )
         is not None
     )
@@ -78,8 +80,10 @@ def test_scoop_arm_target_is_moved_back_against_its_approach_by_its_setback(
     The scoop arm's target is moved back against its approach by the target's setback.
     """
     world, _, extensions = immutable_cable_hanger_world
-    (cable_annotation,) = world.get_semantic_annotations_by_type(Cable)
-    hanger_body = world.get_body_by_name(PrefixedName("hanger"))
+    (cable_annotation,) = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
+    hanger_body = world.get_body_by_name(name=PrefixedName(name="hanger"))
     set_back = expand(
         CableGraspAction(cable_annotation=cable_annotation, hanger_body=hanger_body),
         extensions,
@@ -118,11 +122,13 @@ def test_only_the_scoop_arm_leaving_the_cable_held_by_both_grippers_is_not_repla
     grippers on the cable may not be replanned.
     """
     world, _, extensions = immutable_cable_hanger_world
-    (cable_annotation,) = world.get_semantic_annotations_by_type(Cable)
+    (cable_annotation,) = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
     action = expand(
         CableGraspAction(
             cable_annotation=cable_annotation,
-            hanger_body=world.get_body_by_name(PrefixedName("hanger")),
+            hanger_body=world.get_body_by_name(name=PrefixedName(name="hanger")),
         ),
         extensions,
     )
@@ -148,12 +154,14 @@ def test_cable_grasp_chooses_closer_arm_for_scooping(
 ):
     world, view, extensions = immutable_cable_hanger_world
 
-    cable_annotations = world.get_semantic_annotations_by_type(Cable)
+    cable_annotations = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
     cable_annotation = cable_annotations[0]
 
     action = CableGraspAction(
         cable_annotation=cable_annotation,
-        hanger_body=world.get_body_by_name(PrefixedName("hanger")),
+        hanger_body=world.get_body_by_name(name=PrefixedName(name="hanger")),
         grasp_offset=0.1,
         front_offset=0.1,
     )

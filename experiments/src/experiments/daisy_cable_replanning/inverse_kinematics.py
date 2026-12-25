@@ -24,9 +24,9 @@ from krrood.symbolic_math.symbolic_math import (
 )
 from krrood_spatial_math.spatial_types import (
     AxisAngle,
-    HomogeneousTransformationMatrix,
+    HomogeneousTransformationMatrix3Dimensional,
     RotationMatrix,
-    Vector3,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 
@@ -168,7 +168,7 @@ class InverseKinematicsSolver:
         self,
         root: KinematicStructureEntity,
         tip: KinematicStructureEntity,
-        target: HomogeneousTransformationMatrix,
+        target: HomogeneousTransformationMatrix3Dimensional,
         dt: float = 0.05,
         max_iterations: int = 200,
         translation_velocity: float = 0.2,
@@ -186,7 +186,7 @@ class InverseKinematicsSolver:
         :param rotation_velocity: Maximum rotation velocity
         :return: Dictionary mapping DOFs to their computed positions
         """
-        target = root._world.transform(target, root)
+        target = root._world.transform(spatial_object=target, target_frame=root)
         qp_problem = QPProblem(
             world=self.world,
             root=root,
@@ -318,7 +318,7 @@ class QPProblem:
     Tip body of the kinematic chain.
     """
 
-    target: HomogeneousTransformationMatrix
+    target: HomogeneousTransformationMatrix3Dimensional
     """
     Desired tip pose relative to the root body.
     """
@@ -359,7 +359,7 @@ class QPProblem:
         active_dofs_set = set()
         passive_dofs_set = set()
         root_to_common_link, common_link_to_tip = (
-            self.world.compute_split_chain_of_connections(self.root, self.tip)
+            self.world.compute_split_chain_of_connections(root=self.root, tip=self.tip)
         )
         for connection in root_to_common_link + common_link_to_tip:
             active_dofs_set.update(connection.active_dofs)
@@ -491,7 +491,7 @@ class ConstraintBuilder:
     Tip body of the kinematic chain.
     """
 
-    target: HomogeneousTransformationMatrix
+    target: HomogeneousTransformationMatrix3Dimensional
     """
     Desired tip pose relative to the root body.
     """
@@ -548,7 +548,7 @@ class ConstraintBuilder:
         Build position and rotation goal constraints.
         """
         root_T_tip = self.world.compose_forward_kinematics_expression(
-            self.root, self.tip
+            root=self.root, tip=self.tip
         )
 
         # Position and rotation errors
@@ -567,7 +567,7 @@ class ConstraintBuilder:
         return eq_bound_expr, neq_matrix
 
     def _compute_position_error(
-        self, root_T_tip: HomogeneousTransformationMatrix
+        self, root_T_tip: HomogeneousTransformationMatrix3Dimensional
     ) -> tuple[Vector, Vector]:
         """
         Compute position error with velocity limits.
@@ -576,7 +576,7 @@ class ConstraintBuilder:
         :return: Expression describing the position, and the error vector.
         """
         root_P_tip = root_T_tip.position
-        root_T_tip_goal = HomogeneousTransformationMatrix(self.target)
+        root_T_tip_goal = HomogeneousTransformationMatrix3Dimensional(self.target)
         root_P_tip_goal = root_T_tip_goal.position
 
         translation_cap = self.max_translation_velocity * self.dt
@@ -590,7 +590,7 @@ class ConstraintBuilder:
         return root_P_tip[:3], position_error
 
     def _compute_rotation_error(
-        self, root_T_tip: HomogeneousTransformationMatrix
+        self, root_T_tip: HomogeneousTransformationMatrix3Dimensional
     ) -> tuple[Vector, Vector]:
         """
         Compute rotation error with velocity limits.
@@ -600,12 +600,14 @@ class ConstraintBuilder:
         """
         rotation_cap = self.max_rotation_velocity * self.dt
 
-        hack = RotationMatrix.from_axis_angle(AxisAngle(Vector3.Z(), -0.0001))
-        root_R_tip = root_T_tip.rotation_matrix.dot(hack)
-        q_actual = HomogeneousTransformationMatrix(self.target).quaternion
+        hack = RotationMatrix.from_axis_angle(
+            axis_angle=AxisAngle(Vector3Dimensional.Z(), -0.0001)
+        )
+        root_R_tip = root_T_tip.rotation @ hack
+        q_actual = HomogeneousTransformationMatrix3Dimensional(self.target).quaternion
         q_goal = root_R_tip.quaternion
-        q_goal = sm.if_less(q_goal.dot(q_actual), 0, -q_goal, q_goal)
-        q_error = q_actual.diff(q_goal)
+        q_goal = sm.if_less(q_goal.dot(other=q_actual), 0, -q_goal, q_goal)
+        q_error = q_actual.diff(q=q_goal)
 
         rotation_error = -q_error
         for i in range(3):

@@ -49,6 +49,7 @@ from giskardpy.motion_statechart.tasks.joint_tasks import (
     RetraceRecentJointStates,
     RetractToLastSafeJointConfiguration,
 )
+from giskardpy.ticked_node import GiskardTickedNode
 from semantic_digital_twin.collision_checking.collision_matrix import (
     CollisionCheck,
     CollisionMatrix,
@@ -113,7 +114,7 @@ class Stalling(ReplanningTrigger):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class ArmNearContact(EndedByOwner, MotionStatechartNode):
+class ArmNearContact(MotionStatechartNode, EndedByOwner):
     """
     Observes True while a pair of bodies of an arm is closer than the distance of its
     check.
@@ -163,9 +164,11 @@ class NearContact(ReplanningTrigger):
             name="near contact",
             connections=replanned.arm.active_connections,
             contact_pairs=CollisionMatrix(
-                {
+                collision_checks={
                     CollisionCheck(
-                        check.body_a, check.body_b, parameters.contact_trigger_distance
+                        body_a=check.body_a,
+                        body_b=check.body_b,
+                        distance=parameters.contact_trigger_distance,
                     )
                     for check in planned_pairs.collision_checks
                 }
@@ -174,7 +177,7 @@ class NearContact(ReplanningTrigger):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class StalledClearOfCollisions(EndedByOwner, CompositeNode):
+class StalledClearOfCollisions(GiskardTickedNode, EndedByOwner, CompositeNode):
     """
     Observes True while :attr:`stalled` observes True and no pair of :attr:`near_collision`
     is closer than its distance: a stall that collision avoidance does not explain.
@@ -657,12 +660,12 @@ class ComposedReplanning(ReplanningTransformation):
         if not self.triggers:
             raise ReplanningWithoutTrigger()
 
-    def is_applicable(self, plan_node: CartesianPose) -> bool:
+    def is_applicable(self, *, plan_node: CartesianPose) -> bool:
         """
         Differs from :meth:`ReplanningTransformation.is_applicable` in also asking every
         trigger whether it watches the goal.
         """
-        return super().is_applicable(plan_node) and all(
+        return super().is_applicable(plan_node=plan_node) and all(
             trigger.watches(goal=plan_node) for trigger in self.triggers
         )
 

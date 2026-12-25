@@ -164,10 +164,10 @@ class StraightJointPath(JointWaypointPath, ABC):
         :return: Whether every finger of the gripper is nearer its closed than its open
             position; in the cable demo a closed gripper holds the cable.
         """
-        closed = end_effector.get_joint_state_by_type(GripperState.CLOSE)
-        opened = end_effector.get_joint_state_by_type(GripperState.OPEN)
+        closed = end_effector.get_joint_state_by_type(state_type=GripperState.CLOSE)
+        opened = end_effector.get_joint_state_by_type(state_type=GripperState.OPEN)
         return all(
-            abs(connection.position - closed.target_value(connection))
-            < abs(connection.position - opened.target_value(connection))
+            abs(connection.position - closed.target_value(connection=connection))
+            < abs(connection.position - opened.target_value(connection=connection))
             for connection in closed.connections
         )

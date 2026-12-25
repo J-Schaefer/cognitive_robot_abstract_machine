@@ -19,7 +19,9 @@ from experiments.trial_review.recording import (
     TrialRecorder,
 )
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.daisy import DAiSy
@@ -68,17 +70,17 @@ def recorded_daisy_trial(daisy_world_copy: World) -> RecordedDaisyTrial:
     box moves from the root to the right tool between the two turns.
     """
     world = daisy_world_copy
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     with world.modify_world():
         box = Body(
-            name=PrefixedName("box"),
-            visual=ShapeCollection(shapes=[Box(scale=Scale(0.1, 0.1, 0.1))]),
+            name=PrefixedName(name="box"),
+            visual=ShapeCollection(shapes=[Box(scale=Scale(x=0.1, y=0.1, z=0.1))]),
         )
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=world.root,
                 child=box,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=1.0, z=1.0
                 ),
             )
@@ -90,7 +92,7 @@ def recorded_daisy_trial(daisy_world_copy: World) -> RecordedDaisyTrial:
         if name == "back":
             with world.modify_world():
                 world.move_branch_with_fixed_connection(
-                    box, robot.right_arm.end_effector.tool_frame
+                    branch_root=box, new_parent=robot.right_arm.end_effector.tool_frame
                 )
         recorder.begin_plan(name=name)
         executor = KinematicallySimulatedPlanExecutor(

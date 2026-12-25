@@ -5,6 +5,7 @@ stuck motion by turning the shoulder pan joint.
 
 from __future__ import annotations
 
+from dataclasses import fields
 from math import ceil, pi
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
 from coraplex.plans.plan_transformation import PlanRewriting
 from cramph.composites import Parallel, Sequence, StoppedWhenTrue
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValue
+from cramph.data_types import Framework, ObservationStateValue
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from experiments.daisy_cable_replanning.collisions import (
@@ -65,7 +66,8 @@ from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList, JointState
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.collision_checking.collision_matrix import (
     CollisionCheck,
     CollisionMatrix,
@@ -84,7 +86,7 @@ def _robot(world: World) -> DAiSy:
     """
     :return: The DAiSy of the world.
     """
-    return world.get_semantic_annotations_by_type(DAiSy)[0]
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
 
 
 def _log(tmp_path: Path) -> ReplanningLog:
@@ -122,8 +124,10 @@ def _right_arm_goal(world: World) -> CartesianPose:
     :return: A pose goal of the right arm's tool frame.
     """
     return CartesianPose(
-        tip_link=_robot(world).right_arm.end_effector.tool_frame,
-        goal_pose=Pose(reference_frame=world.root),
+        kinematic_chain=KinematicChain(
+            root=world.root, tip=_robot(world).right_arm.end_effector.tool_frame
+        ),
+        goal_pose=Pose3Dimensional(reference_frame=world.root),
     )
 
 
@@ -143,7 +147,7 @@ def _prepared_plan(world: World, transformation: ComposedReplanning) -> Sequence
     )
     statechart = Statechart(context=executor.context)
     statechart.add_node(node=plan)
-    executor.prepare(statechart)
+    executor.prepare(statechart=statechart)
     return plan
 
 
@@ -205,8 +209,10 @@ def _near_contact_monitor(world: World, distance: float) -> ArmNearContact:
         name="near contact",
         connections=robot.right_arm.active_connections,
         contact_pairs=CollisionMatrix(
-            {
-                CollisionCheck(check.body_a, check.body_b, distance)
+            collision_checks={
+                CollisionCheck(
+                    body_a=check.body_a, body_b=check.body_b, distance=distance
+                )
                 for check in pairs.collision_matrix_of(
                     robot.right_arm, distance
                 ).collision_checks
@@ -285,7 +291,7 @@ def _held_back_stall_monitor(
     statechart.add_node(
         node=JointPositionList(
             goal_state=JointState.from_mapping(
-                {
+                mapping={
                     connection: connection.position
                     for connection in robot.right_arm.active_connections
                 }
@@ -344,7 +350,7 @@ def test_stall_clear_of_collisions_checks_the_buffer_zones_plus_the_clearance(
     assert checks
     assert all(
         check.distance
-        == manager.get_buffer_zone_distance(check.body_a, check.body_b)
+        == manager.get_buffer_zone_distance(body_a=check.body_a, body_b=check.body_b)
         + trigger.clearance
         for check in checks
     )
@@ -511,3 +517,17 @@ def test_trial_command_line_carries_contact_and_shoulder_pan_turn(
     assert arguments.retract_target == RetractTarget.WHOLE_MOTION
     assert _shoulder_pan_turn(arguments) == settings
     assert _replanning_parameters(arguments) == parameters
+
+
+# %% ticking framework
+
+
+@pytest.mark.parametrize(
+    "node_type", [PathSinceMotionStart, ArmNearContact, StalledClearOfCollisions]
+)
+def test_monitors_of_the_replanning_are_ticked_by_giskard(node_type: type) -> None:
+    """
+    A monitor listing a base without a framework first would be ticked by its parent's.
+    """
+    defaults = {field.name: field.default for field in fields(node_type)}
+    assert defaults["ticking_framework"] is Framework.GISKARDPY

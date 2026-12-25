@@ -107,13 +107,34 @@ check runs:
 exclude = ['(^|/)generated_module\.py$', '^test/dataset/']
 ```
 
+## Disabling rules
+
+A repository that does not follow one of the rules a checker enforces disables it in its
+`pyproject.toml`:
+
+```toml
+[tool.krrood.check]
+# Each rule is named by its section and its member of that section.
+disabled-rules = [
+    "CodeStyleRules.KEYWORD_ONLY_DATACLASS_FIELDS",
+    "DocumentationRules.SHORT_PROSE",
+]
+```
+
+`krrood check` then no longer reports violations of it, and `krrood agents-md` and
+`krrood skills` leave it out of `AGENTS.md` and every `SKILL.md`, so run both after
+changing the list. A section with no rule left is left out too. The repository's own
+checked rules can be disabled the same way. A name that belongs to no checked rule is
+an error, which lists the name of every rule that can be disabled. In `AGENTS.md`, the
+comment above a section's rules names the section and the module declaring its members.
+
 ## Installation
 
-The formatting tools are an optional dependency, pinned so every repository formats
-alike. The development tools need Python 3.11 or later:
+The development tools are the `krrood-development-tools` distribution, which pins the
+formatters so every repository formats alike. They need Python 3.11 or later:
 
 ```bash
-pip install "krrood[development-tools]"
+pip install krrood-development-tools
 ```
 
 ## Use with pre-commit
@@ -134,7 +155,7 @@ checks the lines it changes.
 
 To use rules that are not released yet, install krrood from a commit of
 cognitive_robot_abstract_machine:
-`pip install "krrood[development-tools] @ git+https://github.com/cram2/cognitive_robot_abstract_machine@<commit>#subdirectory=krrood"`.
+`pip install "krrood-development-tools @ git+https://github.com/cram2/cognitive_robot_abstract_machine@<commit>#subdirectory=krrood/krrood-development-tools"`.
 
 ## Project rules
 
@@ -229,7 +250,7 @@ module they come from. Find the member by the rule's text and change it there.
 - A repository's own rule is in its `agent_rules.py`, or in a module of its
   `agent_rules` package.
 - A shared rule lives in the module for its top-level section in
-  `krrood/development_tools/agents/shipped_rules/` (in `krrood/src` of
+  `krrood/development_tools/agents/shipped_rules/` (in `krrood/krrood-development-tools/src` of
   cognitive_robot_abstract_machine).
 - A section is named for its topic, broadly enough that later rules on that topic fit
   in it (`SerializationRules`, not `JSONSerializationRules`). Each topic is one section, so

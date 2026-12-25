@@ -63,10 +63,10 @@ straight removes most of the early confusion about "is a role taker a class or a
 - A **role taker** is an *instance* of any class in your model — `alice = Person(name="Alice")`.
   It is a normal object and does not need to know anything about roles.
 - A **role** is an *instance* of one of your `Role` subclasses, attached to a taker —
-  `CEO(role_taker=alice, ...)`.
+  `CEO(associated_object=alice, ...)`.
 - One taker *instance* can hold **many role instances** at once: different types (`alice` as both a
   `CEO` and a `Professor`), several of the *same* type (`alice` heading two companies), and even
-  **layered** ones — a role's taker can itself be a role (`Representative(role_taker=ceo)`).
+  **layered** ones — a role's taker can itself be a role (`Representative(associated_object=ceo)`).
 
 So both "role taker" and "role" are *instances*; `Role` and its subclasses are the *classes*. The
 sections below build this up one step at a time using `alice`.
@@ -122,8 +122,8 @@ print(alice)
 ## Defining a Role
 
 A role is a dataclass that inherits from `Role[T]`, where `T` is the type of its role taker.
-The role taker is the inherited keyword-only `role_taker` field; a role declares only its own
-fields and never re-declares the taker.
+The role taker is the keyword-only `associated_object` field, which every association with
+delegation inherits; a role declares only its own fields and never re-declares the taker.
 
 ```{code-cell} ipython3
 from krrood.patterns.role import Role
@@ -138,16 +138,16 @@ class CEO(Role[Person]):
 
 Notice that `CEO` inherits from `Role[Person]` — it does **not** inherit from
 `Person`. The role and its taker are entirely separate classes connected only through the
-`role_taker` field.
+`associated_object` field.
 
 ## Constructing a Role
 
-Role construction is explicit. You pass the role taker as the keyword-only `role_taker`
+Role construction is explicit. You pass the role taker as the keyword-only `associated_object`
 argument to the role's constructor, alongside any role-specific fields.
 
 ```{code-cell} ipython3
 acme = Company(name="ACME")
-ceo = CEO(role_taker=alice, head_of=acme)
+ceo = CEO(associated_object=alice, head_of=acme)
 print(ceo)
 ```
 
@@ -193,11 +193,11 @@ there.
 
 Assignments behave differently: they always target the role itself, never the role taker, and only
 the role's own declared fields may be assigned. Assigning any other name raises
-`RoleAttributeNotDeclaredError`, so a write can never silently shadow a role-taker attribute. To
-change the role taker, assign through `role.role_taker`.
+`AssociationFieldNotDeclaredError`, so a write can never silently shadow a role-taker attribute. To
+change the role taker, assign through `role.associated_object`.
 
 ```{code-cell} ipython3
-from krrood.patterns.exceptions import RoleAttributeNotDeclaredError
+from krrood.patterns.exceptions import AssociationFieldNotDeclaredError
 
 # Reading a role-taker attribute through the role delegates to the taker
 print("ceo.name:", ceo.name)
@@ -205,15 +205,15 @@ print("ceo.name:", ceo.name)
 # Assigning a name the role does not declare is rejected (it would shadow a taker attribute)
 try:
     ceo.name = "Acting CEO"
-except RoleAttributeNotDeclaredError as error:
+except AssociationFieldNotDeclaredError as error:
     print("rejected:", error)
 
 # To change the taker, assign through its reference explicitly
-ceo.role_taker.name = "Alicia"
-print("alice.name after writing through role_taker:", alice.name)
+ceo.associated_object.name = "Alicia"
+print("alice.name after writing through associated_object:", alice.name)
 
 # Restore the original name
-ceo.role_taker.name = "Alice"
+ceo.associated_object.name = "Alice"
 
 # Role-native fields are read from the role, not the taker
 print("ceo.head_of:", ceo.head_of)
@@ -248,14 +248,14 @@ role instances.
 
 ```{code-cell} ipython3
 # Check whether alice has a CEO role
-print("has CEO role:", Role.has_role(alice, CEO))
+print("has CEO role:", Role.has_role(role_taker=alice, role_types=CEO))
 
 # Retrieve all CEO roles for alice
-ceos = Role.roles_for(alice, CEO)
+ceos = Role.roles_for(role_taker=alice, role_type=CEO)
 print("CEO roles:", ceos)
 
 # Retrieve all roles of any type
-all_roles = Role.roles_for(alice)
+all_roles = Role.roles_for(role_taker=alice)
 print("all roles:", all_roles)
 ```
 
@@ -273,7 +273,7 @@ class Professor(Role[Person]):
 
 
 cs_101 = Course(name="CS 101")
-professor = Professor(role_taker=alice, teaches=[cs_101])
+professor = Professor(associated_object=alice, teaches=[cs_101])
 
 print("ceo == professor:", ceo == professor)
 print("IsSameSemanticEntity(ceo, professor):", bool(IsSameSemanticEntity(first_entity=ceo, second_entity=professor)))
@@ -285,7 +285,7 @@ print("CEO heads:", ceo.head_of)
 print("Professor teaches:", professor.teaches)
 
 # The taker knows about every role it currently holds
-print("all roles of alice:", Role.roles_for(alice))
+print("all roles of alice:", Role.roles_for(role_taker=alice))
 ```
 
 ## Multiple Roles of the Same Type
@@ -295,10 +295,10 @@ them collapsing into one. Each is retrievable from the taker and keeps its own d
 
 ```{code-cell} ipython3
 globex = Company(name="Globex")
-ceo_of_globex = CEO(role_taker=alice, head_of=globex)
+ceo_of_globex = CEO(associated_object=alice, head_of=globex)
 
 # Both CEO roles are kept and returned
-same_type_roles = Role.roles_for(alice, CEO)
+same_type_roles = Role.roles_for(role_taker=alice, role_type=CEO)
 print("number of CEO roles:", len(same_type_roles))
 print("companies headed:", sorted(role.head_of.name for role in same_type_roles))
 
@@ -320,7 +320,7 @@ class Representative(Role[CEO]):
     represents: Optional[Company] = None
 
 
-rep = Representative(role_taker=ceo, represents=acme)
+rep = Representative(associated_object=ceo, represents=acme)
 
 print("rep == ceo:", rep == ceo)
 print("IsSameSemanticEntity(rep, ceo):", bool(IsSameSemanticEntity(first_entity=rep, second_entity=ceo)))
@@ -333,14 +333,14 @@ the root entity.
 
 ```{code-cell} ipython3
 # Check roles from the perspective of the root taker
-print("alice has Representative role:", Role.has_role(alice, Representative))
+print("alice has Representative role:", Role.has_role(role_taker=alice, role_types=Representative))
 print(
     "Representative roles of alice:",
-    Role.roles_for(alice, Representative),
+    Role.roles_for(role_taker=alice, role_type=Representative),
 )
 
 # Navigate the chain programmatically
-print("rep.role_taker:", rep.role_taker)
+print("rep.associated_object:", rep.associated_object)
 print("rep.root_persistent_entity:", rep.root_persistent_entity)
 print("root type:", Representative.get_root_role_taker_type())
 ```
@@ -348,17 +348,17 @@ print("root type:", Representative.get_root_role_taker_type())
 
 | Feature | How to use it |
 |---|---|
-| Define a role class | Inherit from `Role[T]` and add role-specific fields; the `role_taker` field is inherited |
-| Construct a role | `MyRole(role_taker=taker_instance, ...)` — always explicit |
-| Check whether a taker has a role | `Role.has_role(taker, MyRole)` |
-| Retrieve roles of a type | `Role.roles_for(taker, MyRole)` |
-| Retrieve all roles | `Role.roles_for(taker)` |
-| Access the immediate role taker | `role.role_taker` |
+| Define a role class | Inherit from `Role[T]` and add role-specific fields; the `associated_object` field is inherited |
+| Construct a role | `MyRole(associated_object=taker_instance, ...)` — always explicit |
+| Check whether a taker has a role | `Role.has_role(role_taker=taker, role_types=MyRole)` |
+| Retrieve roles of a type | `Role.roles_for(role_taker=taker, role_type=MyRole)` |
+| Retrieve all roles | `Role.roles_for(role_taker=taker)` |
+| Access the immediate role taker | `role.associated_object` |
 | Access the root non-role entity | `role.root_persistent_entity` |
 | Check two objects are the same entity | `Role.is_same_semantic_entity(first_entity=a, second_entity=b)`, or `IsSameSemanticEntity(first_entity=a, second_entity=b)` in a query (both see through role chains) |
 | Find the root role-taker type | `MyRole.get_root_role_taker_type()` |
 | Read taker attributes via role | Use the role instance directly — read delegation is automatic |
-| Change a taker attribute | Assign through `role.role_taker` |
+| Change a taker attribute | Assign through `role.associated_object` |
 
 ## When Not to Use the Role Pattern
 
@@ -393,7 +393,7 @@ flowchart TD
 - **Developer guide**: {doc}`developer/role` — design decisions, architecture, and extension points.
 - **API reference**: `krrood.patterns.role` — `Role`; `krrood.patterns.role_registry` —
   `RoleRegistry`; `krrood.entity_query_language.role_predicates` — `IsSameSemanticEntity`.
-- **Source**: `krrood/src/krrood/patterns/role.py`
+- **Source**: `krrood/krrood-core/src/krrood/patterns/role.py`
 - **Tests**: `test/krrood_test/test_patterns/test_role.py` and the dataset under
   `test/krrood_test/dataset/role_and_ontology/`.
 - **IDE tooling**: [Python Role Lens](https://plugins.jetbrains.com/plugin/32276-python-role-lens) (plugin id

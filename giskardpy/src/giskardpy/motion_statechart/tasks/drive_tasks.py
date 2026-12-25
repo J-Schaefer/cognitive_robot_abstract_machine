@@ -20,21 +20,31 @@ from cramph.node import (
     SucceedsOnObservingTrue,
     expanded_child_field,
 )
-from giskardpy.motion_statechart.binding_policy import (
+from giskardpy.motion_statechart.forward_kinematics_binding import (
     ForwardKinematicsBinding,
-    GoalBindingPolicy,
 )
-from giskardpy.motion_statechart.cruise_velocities import DefaultCruiseVelocity
 from giskardpy.motion_statechart.exceptions import RobotWithoutMobileBaseError
-from giskardpy.motion_statechart.graph_node import ConvergingTask, MotionNodeArtifacts
-from giskardpy.motion_statechart.weights import DefaultWeights, VelocityScale
+from giskardpy.motion_statechart.graph_node import (
+    BindsGoalReferenceFrame,
+    ConvergingTask,
+    MotionNodeArtifacts,
+)
+from giskardpy.motion_statechart.mixins import (
+    HasCruiseAngularVelocityParameter,
+    HasCruiseVelocityParameter,
+    HasGoalPoseParameter,
+    HasOrientationThresholdParameter,
+    HasPositionThresholdParameter,
+    HasWeightParameter,
+)
+from giskardpy.motion_statechart.weights import VelocityScale
 from krrood.symbolic_math.symbolic_math import Scalar, trinary_if_cases
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Point3,
-    Pose,
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+    Pose3Dimensional,
     RotationMatrix,
-    Vector3,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_part_mixins import HasMobileBase
@@ -43,12 +53,13 @@ from semantic_digital_twin.world_description.connections import DifferentialDriv
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% moving a driven base
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class DrivenBaseTask(ConvergingTask, ABC):
+class DrivenBaseTask(ConvergingTask, HasGoalPoseParameter, ABC):
     """
     Moves the base a drive carries towards :attr:`goal_pose`, relative to the parent of
     the drive as it is whenever the task is built.
@@ -57,17 +68,12 @@ class DrivenBaseTask(ConvergingTask, ABC):
     relative to that parent, and the joints above the drive are never moved for it.
     """
 
-    base: KinematicStructureEntity
+    driven_body: KinematicStructureEntity
     """
     The body the drive carries.
     """
 
-    goal_pose: Pose
-    """
-    Where the base should end up.
-    """
-
-    parent_T_goal_reference_frame: HomogeneousTransformationMatrix
+    parent_T_goal_reference_frame: HomogeneousTransformationMatrix3Dimensional
     """
     The pose of the reference frame of :attr:`goal_pose` relative to the parent of the
     drive, as the goal running this task fixed it.
@@ -76,12 +82,12 @@ class DrivenBaseTask(ConvergingTask, ABC):
     @property
     def drive_parent(self) -> KinematicStructureEntity:
         """
-        :return: The body the drive carrying :attr:`base` is attached to now.
+        :return: The body the drive carrying :attr:`driven_body` is attached to now.
         """
-        return self.base.parent_kinematic_structure_entity
+        return self.driven_body.parent_kinematic_structure_entity
 
     @property
-    def parent_T_goal(self) -> Pose:
+    def parent_T_goal(self) -> Pose3Dimensional:
         """
         :return: :attr:`goal_pose` relative to :attr:`drive_parent`.
         """
@@ -89,25 +95,21 @@ class DrivenBaseTask(ConvergingTask, ABC):
         parent_T_goal.reference_frame = self.drive_parent
         return parent_T_goal
 
-    def parent_T_base(self) -> HomogeneousTransformationMatrix:
+    def parent_T_base(self) -> HomogeneousTransformationMatrix3Dimensional:
         """
-        :return: The pose of :attr:`base` relative to :attr:`drive_parent`, over the
-            degrees of freedom of the drive.
+        :return: The pose of :attr:`driven_body` relative to :attr:`drive_parent`, over
+            the degrees of freedom of the drive.
         """
         return self.context.world.compose_forward_kinematics_expression(
-            self.drive_parent, self.base
+            root=self.drive_parent, tip=self.driven_body
         )
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class BasePosition(DrivenBaseTask):
+class BasePosition(DrivenBaseTask, HasCruiseVelocityParameter):
     """
-    Drives the base along the floor to below the position of :attr:`goal_pose`.
-    """
-
-    cruise_velocity: float = DefaultCruiseVelocity.TRANSLATION
-    """
-    Sets how fast the goal is approached, in m/s; not strictly enforced.
+    Drives the base along the floor to below the position of :attr:`goal_pose`, with an
+    error in meters.
     """
 
     def build_artifacts(self) -> MotionNodeArtifacts:
@@ -136,20 +138,15 @@ class BasePosition(DrivenBaseTask):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class DrivenBaseRotation(DrivenBaseTask, ABC):
+class DrivenBaseRotation(DrivenBaseTask, HasCruiseAngularVelocityParameter, ABC):
     """
     Turns the base about the vertical until it faces the way the orientation
-    :meth:`parent_R_goal` describes does.
-    """
-
-    cruise_velocity: float = DefaultCruiseVelocity.ROTATION
-    """
-    Sets how fast the goal orientation is approached, in rad/s; not strictly enforced.
+    :meth:`parent_R_goal` describes does, with an error in radians.
     """
 
     @abstractmethod
     def parent_R_goal(
-        self, *, parent_T_base: HomogeneousTransformationMatrix
+        self, *, parent_T_base: HomogeneousTransformationMatrix3Dimensional
     ) -> RotationMatrix:
         """
         :param parent_T_base: The pose of the base relative to the drive's parent.
@@ -168,7 +165,7 @@ class DrivenBaseRotation(DrivenBaseTask, ABC):
         artifacts.geometry.add_yaw_goal_constraint(
             frame_R_current=parent_R_base,
             frame_R_goal=parent_R_goal,
-            cruise_velocity=self.cruise_velocity,
+            cruise_velocity=self.cruise_angular_velocity,
             quadratic_weight=self.weight,
         )
         yaw_error = sm.shortest_angular_distance(
@@ -185,34 +182,45 @@ class BaseOrientation(DrivenBaseRotation):
     """
 
     def parent_R_goal(
-        self, *, parent_T_base: HomogeneousTransformationMatrix
+        self, *, parent_T_base: HomogeneousTransformationMatrix3Dimensional
     ) -> RotationMatrix:
         return self.parent_T_goal.rotation_matrix
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class BaseHeading(DrivenBaseRotation):
+class BaseHeading(DrivenBaseRotation, HasOrientationThresholdParameter):
     """
-    Turns the front of the base towards the position of :attr:`goal_pose`, from wherever
-    the base is.
+    Turns the front of the base towards the position of :attr:`goal_pose`.
+
+    Within :attr:`orientation_threshold` of that position along the floor, the base counts
+    as arrived and keeps facing the way it does.
     """
 
     def parent_R_goal(
-        self, *, parent_T_base: HomogeneousTransformationMatrix
+        self, *, parent_T_base: HomogeneousTransformationMatrix3Dimensional
     ) -> RotationMatrix:
         parent_V_base_to_goal = self.parent_T_goal.position - self.parent_P_viewpoint(
             parent_T_base=parent_T_base
         )
-        parent_V_base_to_goal.scale(1)
-        return RotationMatrix.from_vectors(
-            x=parent_V_base_to_goal,
-            z=Vector3.Z(reference_frame=self.drive_parent),
-            reference_frame=self.drive_parent,
+        parent_V_base_to_goal.z = 0
+        distance_to_goal = parent_V_base_to_goal.norm()
+        parent_V_base_to_goal.scale(a=1)
+        parent_R_goal = sm.if_less(
+            distance_to_goal,
+            self.orientation_threshold,
+            parent_T_base.rotation_matrix,
+            RotationMatrix.from_vectors(
+                x=parent_V_base_to_goal,
+                z=Vector3Dimensional.Z(reference_frame=self.drive_parent),
+                reference_frame=self.drive_parent,
+            ),
         )
+        parent_R_goal.reference_frame = self.drive_parent
+        return parent_R_goal
 
     def parent_P_viewpoint(
-        self, *, parent_T_base: HomogeneousTransformationMatrix
-    ) -> Point3:
+        self, *, parent_T_base: HomogeneousTransformationMatrix3Dimensional
+    ) -> Point3Dimensional:
         """
         :param parent_T_base: The pose of the base relative to the drive's parent.
         :return: The point relative to the drive's parent the base faces the position of
@@ -240,9 +248,10 @@ class BaseTurnTowardsGoalPosition(BaseHeading):
         """
         super().set_up()
         self._parent_T_start_binding = ForwardKinematicsBinding(
-            name=PrefixedName("parent_T_start", str(self.name)),
-            root=self.drive_parent,
-            tip=self.base,
+            name=PrefixedName(name="parent_T_start", prefix=str(self.name)),
+            kinematic_chain=KinematicChain(
+                root=self.drive_parent, tip=self.driven_body
+            ),
             float_variable_data=self.context.float_variable_data,
         )
         self._parent_T_start_binding.bind(world=self.context.world)
@@ -256,15 +265,18 @@ class BaseTurnTowardsGoalPosition(BaseHeading):
         bound start pose relative to the drive's new parent, if the drive was moved
         under another parent.
         """
-        if self._parent_T_start_binding.root is not self.drive_parent:
+        if self._parent_T_start_binding.kinematic_chain.root is not self.drive_parent:
             self._parent_T_start_binding.change_root(
                 root=self.drive_parent, world=self.context.world
             )
         return super().build_artifacts()
 
     def parent_P_viewpoint(
-        self, *, parent_T_base: HomogeneousTransformationMatrix
-    ) -> Point3:
+        self, *, parent_T_base: HomogeneousTransformationMatrix3Dimensional
+    ) -> Point3Dimensional:
+        """
+        :return: The base's position when the task started, which the base turns about.
+        """
         return self._parent_T_start_binding.root_T_tip.position
 
 
@@ -280,13 +292,20 @@ class MobileBasePoseGoal(ABC):
     @classmethod
     @abstractmethod
     def moving_base_of(
-        cls, *, robot: AbstractRobot, goal_pose: Pose, threshold: float
+        cls,
+        *,
+        robot: AbstractRobot,
+        goal_pose: Pose3Dimensional,
+        position_threshold: float,
+        orientation_threshold: float,
     ) -> Self:
         """
         :param robot: The robot whose base is put at `goal_pose`.
         :param goal_pose: Where the root of `robot` should end up.
-        :param threshold: How far the base may be from `goal_pose`, in meters and in
-            radians, to count as arrived.
+        :param position_threshold: How far the base may be from the position of
+            `goal_pose`, in meters, to count as arrived.
+        :param orientation_threshold: How far the base may be turned from the
+            orientation of `goal_pose`, in radians, to count as arrived.
         :return: A new node putting the base of `robot` at `goal_pose`.
         """
 
@@ -296,10 +315,15 @@ class MobileBasePoseGoal(ABC):
 
 @dataclass(eq=False, repr=False, kw_only=True)
 class DrivenBaseGoal(
+    BindsGoalReferenceFrame,
     SucceedsOnObservingTrue,
     FailsOnObservingFalse,
     CompositeNode,
     MobileBasePoseGoal,
+    HasGoalPoseParameter,
+    HasWeightParameter,
+    HasPositionThresholdParameter,
+    HasOrientationThresholdParameter,
     ABC,
 ):
     """
@@ -309,7 +333,7 @@ class DrivenBaseGoal(
     The base is moved relative to the body it is attached to, as it is whenever the
     tasks are built, so the goal follows a base moved under another parent while the
     statechart runs. Where the goal lies is read from its reference frame as
-    :attr:`binding_policy` says.
+    :attr:`goal_binding_policy` says.
     """
 
     mobile_base: MobileBase
@@ -317,41 +341,18 @@ class DrivenBaseGoal(
     The base moved, by the drive attaching its robot to its parent.
     """
 
-    goal_pose: Pose
-    """
-    Pose to reach.
-    """
-
-    weight: float = DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE
-    """
-    Task priority relative to other tasks.
-    """
-
-    threshold: float = 0.01
-    """
-    How far the base may be from :attr:`goal_pose`, in meters and in radians, to count
-    as arrived.
-    """
-
-    binding_policy: GoalBindingPolicy = GoalBindingPolicy.Bind_on_start
-    """
-    When the pose of the reference frame of :attr:`goal_pose` is read.
-    """
-
-    parent_T_goal_reference_frame: HomogeneousTransformationMatrix = (
-        expanded_child_field()
+    root_T_goal_reference_frame: HomogeneousTransformationMatrix3Dimensional | None = (
+        expanded_child_field(default=None)
     )
     """
-    The pose of the reference frame of :attr:`goal_pose` relative to the body the base
-    is attached to, as :attr:`binding_policy` fixes it; the tasks are expressed over it.
+    Differs from :attr:`BindsGoalReferenceFrame.root_T_goal_reference_frame` in being
+    created by :meth:`expand` and sent along with this goal once it expanded, since the
+    tasks of :attr:`motion` are expressed over it.
     """
 
-    _forward_kinematics_binding: ForwardKinematicsBinding = field(
-        init=False, repr=False
-    )
-    """
-    Fixes :attr:`parent_T_goal_reference_frame` to the current pose of the frame.
-    """
+    @property
+    def goal_reference_frame(self) -> KinematicStructureEntity:
+        return self.goal_pose.reference_frame
 
     @property
     def driven_body(self) -> KinematicStructureEntity:
@@ -372,12 +373,18 @@ class DrivenBaseGoal(
         """
         Creates the node running the tasks that move :attr:`driven_body`.
 
-        :param task_parameters: The parameters every task is created with.
+        :param task_parameters: The parameters every task is created with, besides the
+            threshold of its own error.
         """
 
     @classmethod
     def moving_base_of(
-        cls, *, robot: AbstractRobot, goal_pose: Pose, threshold: float
+        cls,
+        *,
+        robot: AbstractRobot,
+        goal_pose: Pose3Dimensional,
+        position_threshold: float,
+        orientation_threshold: float,
     ) -> Self:
         """
         Differs from :meth:`MobileBasePoseGoal.moving_base_of` in requiring `robot` to
@@ -388,16 +395,11 @@ class DrivenBaseGoal(
         if not isinstance(robot, HasMobileBase) or robot.mobile_base is None:
             raise RobotWithoutMobileBaseError(robot=robot)
         return cls(
-            mobile_base=robot.mobile_base, goal_pose=goal_pose, threshold=threshold
+            mobile_base=robot.mobile_base,
+            goal_pose=goal_pose,
+            position_threshold=position_threshold,
+            orientation_threshold=orientation_threshold,
         )
-
-    @property
-    def _goal_reference_frame_name(self) -> PrefixedName:
-        """
-        :return: The name the variables of :attr:`parent_T_goal_reference_frame` are
-            created under.
-        """
-        return PrefixedName("parent_T_goal_ref", str(self.name))
 
     @property
     def _drive_parent(self) -> KinematicStructureEntity:
@@ -406,55 +408,53 @@ class DrivenBaseGoal(
         """
         return self.driven_body.parent_kinematic_structure_entity
 
+    @property
+    def goal_binding_root(self) -> KinematicStructureEntity:
+        return self._drive_parent
+
+    def _root_T_goal_reference_frame_to_bind(
+        self,
+    ) -> HomogeneousTransformationMatrix3Dimensional:
+        """
+        Differs from
+        :meth:`BindsGoalReferenceFrame._root_T_goal_reference_frame_to_bind` in binding
+        the matrix :meth:`expand` created, which the tasks are expressed over.
+        """
+        return self.root_T_goal_reference_frame
+
     def expand(self) -> None:
         """
         Add the node running the tasks.
         """
-        self.parent_T_goal_reference_frame = (
-            HomogeneousTransformationMatrix.create_with_variables(
-                str(self._goal_reference_frame_name)
+        self.root_T_goal_reference_frame = (
+            HomogeneousTransformationMatrix3Dimensional.create_with_variables(
+                name=str(self._goal_reference_frame_name)
             )
         )
         self._create_motion(
             task_parameters=dict(
-                base=self.driven_body,
+                driven_body=self.driven_body,
                 goal_pose=self.goal_pose,
-                parent_T_goal_reference_frame=self.parent_T_goal_reference_frame,
+                parent_T_goal_reference_frame=self.root_T_goal_reference_frame,
                 weight=self.weight,
-                threshold=self.threshold,
             )
         )
         self._add_child_to_statechart(node=self.motion)
         self._succeed_at_its_goal(child=self.motion)
 
-    def set_up(self) -> None:
-        """
-        Bind :attr:`parent_T_goal_reference_frame`, which the tasks are expressed over.
-        """
-        super().set_up()
-        self._forward_kinematics_binding = ForwardKinematicsBinding(
-            name=self._goal_reference_frame_name,
-            root=self._drive_parent,
-            tip=self.goal_pose.reference_frame,
-            float_variable_data=self.context.float_variable_data,
-            root_T_tip=self.parent_T_goal_reference_frame,
-        )
-        self._forward_kinematics_binding.bind(world=self.context.world)
-
-    def on_start(self) -> None:
-        if self.binding_policy == GoalBindingPolicy.Bind_on_start:
-            self._forward_kinematics_binding.bind(world=self.context.world)
-
     def build_artifacts(self) -> NodeArtifacts:
         """
         Report the outcome of :attr:`motion`, and express
-        :attr:`parent_T_goal_reference_frame` relative to the new parent of the base if
-        it was moved under another parent, since the tasks are rebuilt against it.
+        :attr:`root_T_goal_reference_frame` relative to the new parent of the base if it
+        was moved under another parent, since the tasks are rebuilt against it.
 
         Where the goal's reference frame was bound is kept.
         """
-        if self._forward_kinematics_binding.root is not self._drive_parent:
-            self._forward_kinematics_binding.change_root(
+        if (
+            self._goal_reference_frame_binding.kinematic_chain.root
+            is not self._drive_parent
+        ):
+            self._goal_reference_frame_binding.change_root(
                 root=self._drive_parent, world=self.context.world
             )
         return NodeArtifacts(
@@ -488,8 +488,16 @@ class HolonomicBaseGoal(DrivenBaseGoal):
         self.parallel = Parallel(
             name=f"{self.name}/parallel",
             nodes=[
-                BasePosition(name=f"{self.name}/position", **task_parameters),
-                BaseOrientation(name=f"{self.name}/orientation", **task_parameters),
+                BasePosition(
+                    name=f"{self.name}/position",
+                    threshold=self.position_threshold,
+                    **task_parameters,
+                ),
+                BaseOrientation(
+                    name=f"{self.name}/orientation",
+                    threshold=self.orientation_threshold,
+                    **task_parameters,
+                ),
             ],
         )
 
@@ -497,12 +505,11 @@ class HolonomicBaseGoal(DrivenBaseGoal):
 @dataclass(eq=False, repr=False, kw_only=True)
 class DifferentialDriveBaseGoal(DrivenBaseGoal):
     """
-    Moves the robot to a goal pose using a differential drive, running these steps in
-    one :class:`~cramph.composites.Sequence`:
+    Moves the robot to a goal pose with a differential drive, in three steps:
 
     1. Turn towards the goal position, without driving
-    2. Drive to goal position, steering towards it
-    3. Orient to goal orientation
+    2. Drive to within :attr:`position_threshold` of the goal position, steering towards it
+    3. Turn to the goal orientation, without driving
     """
 
     mobile_base: MobileBase[DifferentialDrive]
@@ -521,22 +528,32 @@ class DifferentialDriveBaseGoal(DrivenBaseGoal):
 
     def _create_motion(self, *, task_parameters: dict[str, Any]) -> None:
         steps = [
-            BaseTurnTowardsGoalPosition(name=f"{self.name}/step1", **task_parameters),
+            BaseTurnTowardsGoalPosition(
+                name=f"{self.name}/step1",
+                threshold=self.orientation_threshold,
+                orientation_threshold=self.orientation_threshold,
+                **task_parameters,
+            ),
             Parallel(
                 name=f"{self.name}/step2",
                 nodes=[
-                    BasePosition(name=f"{self.name}/step2/position", **task_parameters),
-                    BaseHeading(name=f"{self.name}/step2/heading", **task_parameters),
-                ],
-            ),
-            Parallel(
-                name=f"{self.name}/step3",
-                nodes=[
-                    BasePosition(name=f"{self.name}/step3/position", **task_parameters),
-                    BaseOrientation(
-                        name=f"{self.name}/step3/orientation", **task_parameters
+                    BasePosition(
+                        name=f"{self.name}/step2/position",
+                        threshold=self.position_threshold,
+                        **task_parameters,
+                    ),
+                    BaseHeading(
+                        name=f"{self.name}/step2/heading",
+                        threshold=self.orientation_threshold,
+                        orientation_threshold=self.orientation_threshold,
+                        **task_parameters,
                     ),
                 ],
+            ),
+            BaseOrientation(
+                name=f"{self.name}/step3",
+                threshold=self.orientation_threshold,
+                **task_parameters,
             ),
         ]
         self.sequence = Sequence(name=f"{self.name}/sequence", nodes=steps)

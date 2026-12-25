@@ -177,9 +177,11 @@ def test_replay_puts_the_world_into_a_recorded_sample(
         for name in trial.degree_of_freedom_names
     ] == pytest.approx(trial.samples[sample_index].positions)
     assert environment.compute_forward_kinematics_np(
-        environment.root, entities[box_name]
+        root=environment.root, tip=entities[box_name]
     ) == pytest.approx(
-        world.compute_forward_kinematics_np(world.root, recorded_daisy_trial.box),
+        world.compute_forward_kinematics_np(
+            root=world.root, tip=recorded_daisy_trial.box
+        ),
         abs=1e-6,
     )
 
@@ -219,11 +221,13 @@ def test_timeline_rows_follow_the_tree_and_leave_out_nodes_that_never_started():
         states=[
             NodeStatesAtTick(
                 tick_count=0,
+                time=0.0,
                 life_cycle_values=[LifeCycleValue.RUNNING, 0, LifeCycleValue.RUNNING],
                 observation_values=[0.0, 0.0, 0.0],
             ),
             NodeStatesAtTick(
                 tick_count=4,
+                time=2.0,
                 life_cycle_values=[
                     LifeCycleValue.RUNNING,
                     0,
@@ -243,11 +247,9 @@ def test_timeline_rows_follow_the_tree_and_leave_out_nodes_that_never_started():
         "late (Task)",
     ]
     assert [
-        (span.state, span.start_tick, span.end_tick)
-        for span in rows[1].life_cycle_spans
+        (span.state, span.start, span.end) for span in rows[1].life_cycle_spans
     ] == [(LifeCycleValue.RUNNING, 0, 4), (LifeCycleValue.SUCCEEDED, 4, 6)]
     assert [
-        (span.state, span.start_tick, span.end_tick)
-        for span in rows[2].life_cycle_spans
+        (span.state, span.start, span.end) for span in rows[2].life_cycle_spans
     ] == [(LifeCycleValue.RUNNING, 4, 6)]
     assert np.isclose(rows[0].plan.end_time, 13.0)

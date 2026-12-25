@@ -26,7 +26,7 @@ from experiments.daisy_cable_replanning.replanning import (
 )
 from experiments.daisy_cable_replanning.replanning_strategies import Stalling
 from giskardpy.motion_statechart.tasks.joint_tasks import FixedJointWaypointPath
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
@@ -46,7 +46,7 @@ class JointPathToPose(CompositeNodeChoosingItsChild):
     The tool frame of the arm that is moved.
     """
 
-    goal_pose: Pose
+    goal_pose: Pose3Dimensional
     """
     Where the tool frame is brought.
     """
@@ -80,7 +80,7 @@ class JointPathPlanning(ChildChooser[JointPathToPose]):
             world=node.world,
         )
         goals = moving_arm.goal_sampler(self.parameters).configurations_reaching(
-            node.goal_pose
+            pose=node.goal_pose
         )
         waypoints = moving_arm.path_planner(
             self.parameters,
@@ -119,7 +119,7 @@ class StuckMotionReplanning(ReplanningTransformation):
                 ),
                 JointPathToPose(
                     name="planned joint path to the goal pose",
-                    tip_link=goal.tip_link,
+                    tip_link=goal.kinematic_chain.tip,
                     goal_pose=goal.goal_pose,
                 ),
             ],

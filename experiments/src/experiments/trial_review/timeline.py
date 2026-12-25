@@ -114,10 +114,8 @@ class TimelineRow:
             if spans and spans[-1].state == state:
                 continue
             if spans:
-                spans[-1].end_tick = tick
-            spans.append(
-                StateSpan(state=state, start_tick=tick, end_tick=plan.end_tick)
-            )
+                spans[-1].end = tick
+            spans.append(StateSpan(state=state, start=tick, end=plan.end_tick))
         return spans
 
 
@@ -248,11 +246,11 @@ class PlanTimeline(TimeChart):
         axis.broken_barh(
             [
                 (
-                    start_time + span.start_tick * tick_duration,
-                    (span.end_tick - span.start_tick) * tick_duration,
+                    start_time + span.start * tick_duration,
+                    (span.end - span.start) * tick_duration,
                 )
                 for span in spans
             ],
             (row_index - 0.4, 0.5) if top else (row_index + 0.1, 0.3),
-            facecolors=[span.state.color.to_rgba() for span in spans],
+            facecolors=[span.state.color.to_red_green_blue_opacity() for span in spans],
         )

@@ -1,3 +1,7 @@
+"""
+A cable hanging from a fixture.
+"""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -7,10 +11,12 @@ from typing_extensions import TYPE_CHECKING, Self
 
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_image.color import Color, NamedColor
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.geometry import (
-    Color,
     Scale,
     VolumetricBoundingBox,
 )
@@ -85,7 +91,7 @@ class Cable(HasRootBody):
     The cross-sectional shape used for the cable's visual and collision geometry.
     """
 
-    cable_color: Color = field(default_factory=lambda: Color.YELLOW())
+    cable_color: Color = field(default_factory=lambda: NamedColor.YELLOW.color)
     """
     The color of the cable's visual geometry.
     """
@@ -124,18 +130,18 @@ class Cable(HasRootBody):
         :param cable_color: Color of the cable's visual geometry, yellow if not given.
         """
         if cable_color is None:
-            cable_color = Color.YELLOW()
+            cable_color = NamedColor.YELLOW.color
         cable_body = Body(name=name)
         collision = cls._build_geometry(
             cable_body, cable_thickness, length, cable_shape
         )
         cable_body.collision = collision
-        visual = ShapeCollection([deepcopy(shape) for shape in collision.shapes])
+        visual = ShapeCollection(shapes=[deepcopy(shape) for shape in collision.shapes])
         visual.reference_frame = collision.reference_frame
-        visual.dye_shapes(cable_color)
+        visual.dye_shapes(color=cable_color)
         cable_body.visual = visual
 
-        connection_transform = HomogeneousTransformationMatrix.from_xyz_rpy(
+        connection_transform = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=mount_offset_x,
             y=mount_offset_y,
             z=height_offset - length / 2,
@@ -147,8 +153,8 @@ class Cable(HasRootBody):
             parent_T_connection_expression=connection_transform,
         )
 
-        world.add_body(cable_body)
-        world.add_connection(connection)
+        world.add_body(body=cable_body)
+        world.add_connection(connection=connection)
 
         annotation = cls(
             name=name,
@@ -161,7 +167,7 @@ class Cable(HasRootBody):
             cable_shape=cable_shape,
             cable_color=cable_color,
         )
-        world.add_semantic_annotation(annotation)
+        world.add_semantic_annotation(semantic_annotation=annotation)
 
         return annotation
 
@@ -181,17 +187,19 @@ class Cable(HasRootBody):
         :param cable_shape: Cross-sectional shape of the cable geometry.
         :return: The shape collection describing the cable geometry.
         """
-        scale = Scale(cable_thickness, cable_thickness, length)
+        scale = Scale(x=cable_thickness, y=cable_thickness, z=length)
         geometry_event = scale.to_simple_event().as_composite_set()
         bounding_boxes = BoundingBoxCollection.from_event(
-            VolumetricBoundingBox, cable_body, geometry_event
+            box_type=VolumetricBoundingBox,
+            reference_frame=cable_body,
+            event=geometry_event,
         )
         if cable_shape is CableShape.CYLINDER:
             return ShapeCollection(
-                [
-                    bounding_box.as_cylinder()
+                shapes=[
+                    bounding_box.to_cylinder()
                     for bounding_box in bounding_boxes.bounding_boxes
                 ],
-                bounding_boxes.reference_frame,
+                reference_frame=bounding_boxes.reference_frame,
             )
-        return bounding_boxes.as_shapes()
+        return bounding_boxes.to_shape_collection()

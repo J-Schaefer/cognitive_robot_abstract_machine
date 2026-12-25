@@ -18,7 +18,7 @@ from experiments.trial_review.recording import (
     TrialAttribute,
 )
 from krrood.adapters.json_serializer import to_json
-from krrood.ormatic.data_access_objects.helper import to_dao
+from krrood.ormatic.data_access_objects.helper import to_data_access_object
 from krrood.ormatic.utils import create_engine
 from semantic_digital_twin.world import World
 from sqlalchemy import select
@@ -79,7 +79,7 @@ class ReviewDatabase:
         :param recorded: The object to store, with every object it references.
         """
         with self.session() as session:
-            session.add(to_dao(recorded))
+            session.add(to_data_access_object(source_object=recorded))
             session.commit()
 
 
@@ -126,7 +126,9 @@ class RunDatabase(ReviewDatabase):
         from experiments.orm.ormatic_interface import RecordedRunDAO
 
         with self.session() as session:
-            return session.scalars(select(RecordedRunDAO)).one().from_dao()
+            return (
+                session.scalars(select(RecordedRunDAO)).one().from_data_access_object()
+            )
 
     def trial_overviews(self) -> list[TrialOverview]:
         """
@@ -173,7 +175,7 @@ class RunDatabase(ReviewDatabase):
                     select(RecordedTrialDAO).where(RecordedTrialDAO.number == number)
                 )
                 .one()
-                .from_dao()
+                .from_data_access_object()
             )
 
 
@@ -222,7 +224,7 @@ class EnvironmentDatabase(ReviewDatabase):
                     )
                 )
                 .one()
-                .from_dao()
+                .from_data_access_object()
                 .world
             )
 
@@ -248,7 +250,9 @@ class EnvironmentDatabase(ReviewDatabase):
                 f"{connection.name}:{connection.parent.name}>{connection.child.name}".encode()
             )
             digest.update(
-                world.compute_forward_kinematics_np(connection.parent, connection.child)
+                world.compute_forward_kinematics_np(
+                    root=connection.parent, tip=connection.child
+                )
                 .round(9)
                 .tobytes()
             )

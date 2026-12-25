@@ -1,3 +1,7 @@
+"""
+Actions grasping a cable from its hanger, regrasping it and hanging it back.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -12,9 +16,9 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPoseStraight,
 )
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Point3,
-    Pose,
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+    Pose3Dimensional,
     Quaternion,
     RotationMatrix,
 )
@@ -26,6 +30,7 @@ from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.griplink_gripper import GriplinkFlexConfiguration
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm, EndEffector
 from semantic_digital_twin.semantic_annotations.cable import Cable
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.world_entity import Body
 
 from coraplex.robot_plans.actions.base import SequentialAction
@@ -50,8 +55,8 @@ def _normalized(v: np.ndarray) -> np.ndarray:
 
 
 def translate_pose_along_local_axis(
-    pose: Pose, axis: list[float], distance: float
-) -> Pose:
+    pose: Pose3Dimensional, axis: list[float], distance: float
+) -> Pose3Dimensional:
     """
     :param pose: The pose to translate.
     :param axis: The direction of the translation in the local frame of the pose.
@@ -62,8 +67,8 @@ def translate_pose_along_local_axis(
     position = (
         pose.position.to_np()[:3] + rotation @ _normalized(np.array(axis)) * distance
     )
-    return Pose(
-        Point3(*position, reference_frame=pose.reference_frame),
+    return Pose3Dimensional(
+        Point3Dimensional(*position, reference_frame=pose.reference_frame),
         pose.quaternion,
         reference_frame=pose.reference_frame,
     )
@@ -115,13 +120,17 @@ def _gripper_orientation_from_z_axis(
     gripper_y = _normalized(_cross(gripper_z, gripper_x))
 
     rotation_matrix = _rotation_matrix_from_axes(gripper_x, gripper_y, gripper_z)
-    quaternion = Quaternion.from_rotation_matrix(rotation_matrix)
+    quaternion = Quaternion.from_rotation_matrix(r=rotation_matrix)
 
     if pitch_angle != 0.0:
-        quaternion = quaternion.multiply(Quaternion.from_rpy(pitch_angle, 0.0, 0.0))
+        quaternion = quaternion.multiply(
+            q=Quaternion.from_rpy(roll=pitch_angle, pitch=0.0, yaw=0.0)
+        )
 
     if z_rotation != 0.0:
-        quaternion = quaternion.multiply(Quaternion.from_rpy(0.0, 0.0, z_rotation))
+        quaternion = quaternion.multiply(
+            q=Quaternion.from_rpy(roll=0.0, pitch=0.0, yaw=z_rotation)
+        )
 
     return quaternion
 
@@ -153,7 +162,7 @@ def _hanger_local_axes(
 
 
 def _hanger_axes(
-    global_transform: HomogeneousTransformationMatrix,
+    global_transform: HomogeneousTransformationMatrix3Dimensional,
     approach_direction: int,
     approach_sign: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -200,7 +209,9 @@ def _open_gripper_motion(end_effector: EndEffector) -> SetGripperAction:
     Build the action that opens the given end effector.
     """
     return SetGripperAction(
-        configuration=end_effector.default_configuration(GripperState.OPEN)
+        gripper_configuration=end_effector.default_configuration(
+            state_type=GripperState.OPEN
+        )
     )
 
 
@@ -209,7 +220,9 @@ def _close_gripper_motion(end_effector: EndEffector) -> SetGripperAction:
     Build the action that closes the given end effector.
     """
     return SetGripperAction(
-        configuration=end_effector.default_configuration(GripperState.CLOSE)
+        gripper_configuration=end_effector.default_configuration(
+            state_type=GripperState.CLOSE
+        )
     )
 
 
@@ -233,9 +246,9 @@ def _flex_gripper_motion(
         squared [0.1..4].
     """
     return SetGripperAction(
-        configuration=GriplinkFlexConfiguration.from_state_type(
-            end_effector,
-            state_type,
+        gripper_configuration=GriplinkFlexConfiguration.from_state_type(
+            end_effector=end_effector,
+            state_type=state_type,
             grip_position=grip_position,
             grip_force=grip_force,
             grip_velocity=grip_speed,
@@ -289,15 +302,11 @@ class CableAction(MovesToolCenterPoint, ReattachesBranches, SequentialAction, AB
         :return: An allowance for the cable to touch anything, since it is grasped while
             it still hangs on its hanger and is hung back onto it.
         """
-        return [
-            AllowCollisionForBodies(
-                allowed_collision_bodies={self.cable_annotation.root}
-            )
-        ]
+        return [AllowCollisionForBodies(bodies={self.cable_annotation.root})]
 
     def _move_tool_center_point(
         self,
-        target: Pose,
+        target: Pose3Dimensional,
         arm: Arm,
         straight: bool = False,
         position_threshold: float | None = None,
@@ -316,10 +325,11 @@ class CableAction(MovesToolCenterPoint, ReattachesBranches, SequentialAction, AB
         """
         goal_type = CartesianPoseStraight if straight else CartesianPose
         goal = goal_type(
-            root_link=self.controlled_root,
-            tip_link=arm.end_effector.tool_frame,
+            kinematic_chain=KinematicChain(
+                root=self.controlled_root, tip=arm.end_effector.tool_frame
+            ),
             goal_pose=target,
-            translation_threshold=(
+            position_threshold=(
                 self.position_threshold
                 if position_threshold is None
                 else position_threshold
@@ -422,8 +432,8 @@ class CableGraspAction(CableAction):
         )
 
         approach_offset = pre_scoop_pose.position.to_np()[:3] + front_world * 0.1
-        approach_pose = Pose(
-            position=Point3(
+        approach_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=approach_offset[0],
                 y=approach_offset[1],
                 z=approach_offset[2],
@@ -468,7 +478,10 @@ class CableGraspAction(CableAction):
             _close_gripper_motion(
                 scoop_end_effector,
             ),
-            *self.reattach(self.cable_annotation.root, scoop_end_effector.tool_frame),
+            *self.reattach(
+                branch_root=self.cable_annotation.root,
+                new_parent=scoop_end_effector.tool_frame,
+            ),
             self._move_tool_center_point(
                 post_scoop_pose,
                 scoop_arm,
@@ -507,13 +520,16 @@ class CableGraspAction(CableAction):
                 grip_position=0,
                 grip_force=180,
             ),
-            *self.reattach(self.cable_annotation.root, grasp_end_effector.tool_frame),
+            *self.reattach(
+                branch_root=self.cable_annotation.root,
+                new_parent=grasp_end_effector.tool_frame,
+            ),
             self._move_tool_center_point(clear_scoop_pose, scoop_arm),
             self._move_tool_center_point(
-                Pose(
+                Pose3Dimensional(
                     position=clear_scoop_pose.position,
                     orientation=clear_scoop_pose.quaternion.multiply(
-                        Quaternion.from_rpy(0, 0, pi / 2)
+                        q=Quaternion.from_rpy(roll=0, pitch=0, yaw=pi / 2)
                     ),
                     reference_frame=self.world.root,
                 ),
@@ -525,7 +541,7 @@ class CableGraspAction(CableAction):
                 scoop_arm,
             ),
             self._move_tool_center_point(
-                target=Pose(
+                target=Pose3Dimensional(
                     translate_pose_along_local_axis(
                         translate_pose_along_local_axis(
                             pose=grasp_pose,
@@ -536,7 +552,7 @@ class CableGraspAction(CableAction):
                         distance=0.2,
                     ).position,
                     orientation=grasp_pose.quaternion.multiply(
-                        Quaternion.from_rpy(0, 0, pi / 6)
+                        q=Quaternion.from_rpy(roll=0, pitch=0, yaw=pi / 6)
                     ),
                     reference_frame=self.world.root,
                 ),
@@ -570,7 +586,7 @@ class CableGraspAction(CableAction):
 
     def _calculate_scoop_poses(
         self, scoop_arm: Arm, scoop_end_effector
-    ) -> dict[str, Pose]:
+    ) -> dict[str, Pose3Dimensional]:
         """
         Calculate the pre-scoop, scoop-end and post-scoop poses for the scooping arm.
 
@@ -602,8 +618,8 @@ class CableGraspAction(CableAction):
         set_back_scoop_pos = scoop_pos - front_world * (
             self.approach_sign * self.scoop_setback
         )
-        scoop_pose = Pose(
-            position=Point3(
+        scoop_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=set_back_scoop_pos[0],
                 y=set_back_scoop_pos[1],
                 z=set_back_scoop_pos[2],
@@ -617,8 +633,8 @@ class CableGraspAction(CableAction):
 
         pre_scoop_pos = scoop_pos[:3] - front_world * (self.approach_sign * 0.05)
 
-        pre_scoop_pose = Pose(
-            position=Point3(
+        pre_scoop_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=pre_scoop_pos[0],
                 y=pre_scoop_pos[1],
                 z=pre_scoop_pos[2],
@@ -637,15 +653,15 @@ class CableGraspAction(CableAction):
             - up_world * self.down_offset
         )
 
-        post_scoop_pose = Pose(
-            position=Point3(
+        post_scoop_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=post_scoop_pos[0],
                 y=post_scoop_pos[1],
                 z=post_scoop_pos[2],
                 reference_frame=self.world.root,
             ),
             orientation=scoop_orientation.multiply(
-                Quaternion.from_rpy(0, 0, -(pi / 2))
+                q=Quaternion.from_rpy(roll=0, pitch=0, yaw=-(pi / 2))
             ),
             reference_frame=self.world.root,
         )
@@ -658,15 +674,15 @@ class CableGraspAction(CableAction):
             - up_world * 0.1
         )
 
-        clear_scoop_pose = Pose(
-            position=Point3(
+        clear_scoop_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=clear_scoop_pos[0],
                 y=clear_scoop_pos[1],
                 z=clear_scoop_pos[2],
                 reference_frame=self.world.root,
             ),
             orientation=scoop_orientation.multiply(
-                Quaternion.from_rpy(0, 0, -(pi / 2))
+                q=Quaternion.from_rpy(roll=0, pitch=0, yaw=-(pi / 2))
             ),
             reference_frame=self.world.root,
         )
@@ -677,8 +693,8 @@ class CableGraspAction(CableAction):
             - front_world * (0.2 * self.approach_sign)
             + up_world * (0.1 - 0.0477)
         )
-        return_scoop_pose = Pose(
-            position=Point3(
+        return_scoop_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=return_scoop_pos[0],
                 y=return_scoop_pos[1],
                 z=return_scoop_pos[2],
@@ -695,8 +711,8 @@ class CableGraspAction(CableAction):
             - front_world * (0.2 * self.approach_sign)
             + up_world * (-0.015)
         )
-        pre_free_cable_pose = Pose(
-            position=Point3(
+        pre_free_cable_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=pre_free_cable_pos[0],
                 y=pre_free_cable_pos[1],
                 z=pre_free_cable_pos[2],
@@ -716,8 +732,8 @@ class CableGraspAction(CableAction):
             / np.sqrt(2)
             * self.free_cable_setback
         )
-        free_cable_pose = Pose(
-            position=Point3(
+        free_cable_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=free_cable_pos[0],
                 y=free_cable_pos[1],
                 z=free_cable_pos[2],
@@ -732,9 +748,16 @@ class CableGraspAction(CableAction):
         return poses
 
     def _calculate_grasp_poses(
-        self, grasp_arm: Arm, post_scoop_pose: Pose
-    ) -> dict[str, Pose]:
+        self, grasp_arm: Arm, post_scoop_pose: Pose3Dimensional
+    ) -> dict[str, Pose3Dimensional]:
+        """
+        Calculate the poses that bring the other arm to the cable below the gripper that
+        scooped it up.
 
+        :param grasp_arm: The arm grasping the cable.
+        :param post_scoop_pose: Where the scooping gripper holds the cable.
+        :return: The poses by name.
+        """
         poses = {}
 
         front_world, side_world, up_world = _hanger_axes(
@@ -752,8 +775,8 @@ class CableGraspAction(CableAction):
             0.15 * side_sign
         )
         current_grasp_arm_orientation = current_grasp_arm_transform.quaternion
-        grasp_arm_scoop_pose = Pose(
-            Point3(
+        grasp_arm_scoop_pose = Pose3Dimensional(
+            Point3Dimensional(
                 x=grasp_arm_scoop_pos[0],
                 y=grasp_arm_scoop_pos[1],
                 z=grasp_arm_scoop_pos[2],
@@ -770,8 +793,8 @@ class CableGraspAction(CableAction):
             - side_world * (0.4 * side_sign)
             - up_world * (0.1)
         )
-        approach_grasp_pose = Pose(
-            position=Point3(
+        approach_grasp_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=approach_grasp_pos[0],
                 y=approach_grasp_pos[1],
                 z=approach_grasp_pos[2],
@@ -794,8 +817,8 @@ class CableGraspAction(CableAction):
         grasp_orientation = _gripper_orientation_from_z_axis(
             side_world * side_sign, front_world, z_rotation=pi, pitch_angle=0.7854
         )
-        pre_grasp_pose = Pose(
-            position=Point3(
+        pre_grasp_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=pre_grasp_pos[0],
                 y=pre_grasp_pos[1],
                 z=pre_grasp_pos[2],
@@ -813,8 +836,8 @@ class CableGraspAction(CableAction):
             - side_world * (0.014 * side_sign)
             + up_world * (0.04)
         )
-        grasp_pose = Pose(
-            position=Point3(
+        grasp_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=grasp_pos[0],
                 y=grasp_pos[1],
                 z=grasp_pos[2],
@@ -828,9 +851,12 @@ class CableGraspAction(CableAction):
 
         return poses
 
-    def _hanging_point_position(self) -> Point3:
+    def _hanging_point_position(self) -> Point3Dimensional:
+        """
+        :return: The point of the hanger the cable hangs from.
+        """
         parent_global = self.cable_annotation.hanging_from.global_transform
-        local_offset = HomogeneousTransformationMatrix.from_xyz_rpy(
+        local_offset = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=self.cable_annotation.mount_offset_x,
             y=self.cable_annotation.mount_offset_y,
             z=self.cable_annotation.height_offset,
@@ -928,7 +954,7 @@ class CableRegraspAction(CableAction):
                 gripper_z_axis=side_sign * side_world,
                 fallback_direction=np.array([0.0, 0.0, 1.0]),
                 z_rotation=pi,
-            ).multiply(Quaternion.from_rpy(-pi / 4, 0.0, 0.0)),
+            ).multiply(q=Quaternion.from_rpy(roll=-pi / 4, pitch=0.0, yaw=0.0)),
         )
 
         spread_orientation = _gripper_orientation_from_z_axis(
@@ -994,7 +1020,8 @@ class CableRegraspAction(CableAction):
                 grip_force=30,
             ),
             *self.reattach(
-                self.cable_annotation.root, free_arm_end_effector.tool_frame
+                branch_root=self.cable_annotation.root,
+                new_parent=free_arm_end_effector.tool_frame,
             ),
             self._move_tool_center_point(
                 target=translate_pose_along_local_axis(
@@ -1039,7 +1066,7 @@ class CableRegraspAction(CableAction):
         front_offset: float = 0.0,
         side_offset: float = 0.0,
         up_offset: float = 0.0,
-    ) -> Pose:
+    ) -> Pose3Dimensional:
         """
         Build a pose at the center position between both arms along the hanger axes.
 
@@ -1060,8 +1087,8 @@ class CableRegraspAction(CableAction):
             + side_world * side_offset
         )
 
-        return Pose(
-            position=Point3(
+        return Pose3Dimensional(
+            position=Point3Dimensional(
                 x=position[0],
                 y=position[1],
                 z=position[2],
@@ -1077,7 +1104,7 @@ class CableRegraspAction(CableAction):
         z: float,
         half_length: float,
         orientation: Quaternion,
-    ) -> Pose:
+    ) -> Pose3Dimensional:
         """
         Build a pose for spreading the arms horizontally along the side axis.
 
@@ -1102,8 +1129,8 @@ class CableRegraspAction(CableAction):
             - side_world * (self.table_width / 2 - half_length * side_sign)
             + up_world * (z - 0.0477)
         )
-        return Pose(
-            position=Point3(
+        return Pose3Dimensional(
+            position=Point3Dimensional(
                 x=position[0],
                 y=position[1],
                 z=position[2],
@@ -1152,7 +1179,7 @@ class CableRehangAction(CableAction):
 
         holding_arm_end_effector = holding_arm.end_effector
 
-        hang_poses = self._calculate_hang_pose(holding_arm)
+        hang_poses = self._calculate_hang_pose(holding_arm=holding_arm)
 
         inter_hang_pose = hang_poses["inter_hang_pose"]
         approach_hang_pose = hang_poses["approach_hang_pose"]
@@ -1184,7 +1211,9 @@ class CableRehangAction(CableAction):
                 straight=True,
                 position_threshold=0.001,
             ),
-            *self.reattach(self.cable_annotation.root, self.hanger_body),
+            *self.reattach(
+                branch_root=self.cable_annotation.root, new_parent=self.hanger_body
+            ),
             _open_gripper_motion(holding_arm_end_effector),
             self._move_tool_center_point(
                 target=pre_hang_pose,
@@ -1192,7 +1221,7 @@ class CableRehangAction(CableAction):
             ),
         ]
 
-    def _calculate_hang_pose(self, holding_arm: Arm) -> dict[str, Pose]:
+    def _calculate_hang_pose(self, *, holding_arm: Arm) -> dict[str, Pose3Dimensional]:
         """
         Calculate the pose to hang the cable back on the hanger.
         """
@@ -1215,8 +1244,8 @@ class CableRehangAction(CableAction):
             -front_world, side_world * side_sign, z_rotation=2 * pi
         )
 
-        hang_pose = Pose(
-            position=Point3(
+        hang_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=hang_pos[0],
                 y=hang_pos[1],
                 z=hang_pos[2],
@@ -1228,8 +1257,8 @@ class CableRehangAction(CableAction):
         poses["hang_pose"] = hang_pose
 
         pre_hang_pos = hang_pos[:3] - front_world * (0.1 * self.approach_sign)
-        pre_hang_pose = Pose(
-            position=Point3(
+        pre_hang_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=pre_hang_pos[0],
                 y=pre_hang_pos[1],
                 z=pre_hang_pos[2],
@@ -1242,8 +1271,8 @@ class CableRehangAction(CableAction):
         poses["pre_hang_pose"] = pre_hang_pose
 
         approach_hang_pos = pre_hang_pos[:3] - front_world * 0.1 * self.approach_sign
-        approach_hang_pose = Pose(
-            position=Point3(
+        approach_hang_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=approach_hang_pos[0],
                 y=approach_hang_pos[1],
                 z=approach_hang_pos[2],
@@ -1256,8 +1285,8 @@ class CableRehangAction(CableAction):
         poses["approach_hang_pose"] = approach_hang_pose
 
         inter_hang_pos = approach_hang_pos[:3] - up_world * 0.2
-        inter_hang_pose = Pose(
-            position=Point3(
+        inter_hang_pose = Pose3Dimensional(
+            position=Point3Dimensional(
                 x=inter_hang_pos[0],
                 y=inter_hang_pos[1],
                 z=inter_hang_pos[2],
@@ -1271,7 +1300,7 @@ class CableRehangAction(CableAction):
 
         return poses
 
-    def _hanging_point_position(self) -> Point3:
+    def _hanging_point_position(self) -> Point3Dimensional:
         """
         Calculate the position of the hanging point relative to the hanger.
 
@@ -1288,7 +1317,7 @@ class CableRehangAction(CableAction):
             + side_local * self.side_offset
             + up_local * self.up_offset
         )
-        local_offset = HomogeneousTransformationMatrix.from_xyz_rpy(
+        local_offset = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=offset_local[0],
             y=offset_local[1],
             z=offset_local[2],

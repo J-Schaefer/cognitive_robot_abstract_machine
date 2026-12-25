@@ -115,7 +115,7 @@ def _approach(world: World, forbidden: float, goal: float):
         safe_distance=0.3,
     )
     motion = JointPositionList(
-        goal_state=JointState.from_mapping({connection: goal}),
+        goal_state=JointState.from_mapping(mapping={connection: goal}),
         name="approach",
         cruise_velocity=0.2,
     )
@@ -257,7 +257,8 @@ def test_waypoint_path_passes_every_waypoint(prismatic_bot2: World):
 def test_waypoint_path_plans_from_where_it_starts(prismatic_bot2: World):
     connections = list(prismatic_bot2.connections)
     first_motion = JointPositionList(
-        goal_state=JointState.from_lists(connections, [0.3, -0.2]), name="first"
+        goal_state=JointState.from_lists(connections=connections, targets=[0.3, -0.2]),
+        name="first",
     )
     path = FixedWaypointPath(connections=connections, waypoints=[np.zeros(2)])
     sequence = Sequence(nodes=[first_motion, path])

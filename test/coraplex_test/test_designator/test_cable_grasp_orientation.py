@@ -8,13 +8,13 @@ import pytest
 from coraplex.robot_plans.actions.core.cable_actions import (
     _gripper_orientation_from_z_axis,
 )
-from krrood_spatial_math.spatial_types import Quaternion
+from krrood_spatial_math.spatial_types import Quaternion, RotationMatrix
 
 
 def _apply_rotation(quat: Quaternion, vector: np.ndarray) -> np.ndarray:
     vector4 = np.zeros(4)
     vector4[:3] = vector[:3]
-    rotation_matrix = quat.rotation_matrix.to_np()
+    rotation_matrix = RotationMatrix.from_quaternion(quaternion=quat).to_np()
     return (rotation_matrix @ vector4)[:3]
 
 

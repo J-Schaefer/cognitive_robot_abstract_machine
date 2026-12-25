@@ -85,7 +85,9 @@ class StuckMotionCableDemo:
             if ros_session is not None:
                 ros_runtime.callback(ros_session.stop)
             world = self._world(ros_session)
-            robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+            robot = world.get_semantic_annotations_by_type(
+                semantic_annotation_type=DAiSy
+            )[0]
             demo = DemoScript.daisy_cable_demo().load()
             workcell = demo.CableWorkcell.find_or_add_to(
                 world, robot, demo.CableWorkcellLayout()
@@ -140,7 +142,7 @@ class StuckMotionCableDemo:
         """
         if self.execution is ExecutionChoice.SIMULATED:
             return None
-        return RobotDemonstrationRosSession.start(self.ros_node_name)
+        return RobotDemonstrationRosSession.start(node_name=self.ros_node_name)
 
     @staticmethod
     def _world(ros_session: RobotDemonstrationRosSession | None) -> World:
@@ -154,7 +156,7 @@ class StuckMotionCableDemo:
             world = URDFParser.from_file(
                 file_path=DAiSy.get_ros_file_path()
             ).create_world()
-            DAiSy.from_world(world)
+            DAiSy.from_world(world=world)
             return world
         world = ros_session.fetch_world()
         WorldSynchronizer(_world=world, node=ros_session.node)

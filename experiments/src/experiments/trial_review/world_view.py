@@ -216,7 +216,7 @@ class WorldRendering:
         :return: A viewpoint that frames the whole world, looking at the height the
             arms work at rather than at the middle of the table legs.
         """
-        bounds = np.asarray(RayTracer(self.world).scene.bounds)
+        bounds = np.asarray(RayTracer(world=self.world).scene.bounds)
         center = bounds.mean(axis=0)
         working_height = bounds[0, 2] + 0.75 * (bounds[1, 2] - bounds[0, 2])
         return OrbitViewpoint(

@@ -1,3 +1,8 @@
+"""
+Collisions of the arms observed while the cable demo runs, and the database of the
+illegal joint states they happened in.
+"""
+
 from __future__ import annotations
 
 import json
@@ -188,7 +193,7 @@ class IllegalJointStateDatabase:
         """
         return JointConfigurationSet(
             connections=[
-                world.get_connection_by_name(name) for name in self.joint_names
+                world.get_connection_by_name(name=name) for name in self.joint_names
             ],
             positions=np.array(
                 [state.positions for state in self.illegal_joint_states], dtype=float
@@ -331,11 +336,13 @@ class ActiveMotionTracker(TickingExecutorExtension):
         self._running_motions = set()
 
     def after_tick(self, *, executor: StatechartExecutor) -> None:
+        """
+        Note which motions run, and label the one that started last.
+        """
         running_motions = {
             node
             for node in executor.statechart.nodes
-            if node.life_cycle_state == LifeCycleValue.RUNNING
-            and self._is_motion(node)
+            if node.life_cycle_state == LifeCycleValue.RUNNING and self._is_motion(node)
         }
         for motion in running_motions - self._running_motions:
             self.active_motion = MotionLabel(
@@ -405,8 +412,10 @@ class ArmCollisionPairs:
         """
         arm_bodies = set().union(*self.bodies_of_arm.values())
         return CollisionMatrix(
-            {
-                CollisionCheck(check.body_a, check.body_b, distance)
+            collision_checks={
+                CollisionCheck(
+                    body_a=check.body_a, body_b=check.body_b, distance=distance
+                )
                 for check in self._checked_pairs()
                 if {check.body_a, check.body_b} <= self.robot_bodies
                 and {check.body_a, check.body_b} & arm_bodies
@@ -421,8 +430,10 @@ class ArmCollisionPairs:
             which at least one body belongs to the arm.
         """
         return CollisionMatrix(
-            {
-                CollisionCheck(check.body_a, check.body_b, distance)
+            collision_checks={
+                CollisionCheck(
+                    body_a=check.body_a, body_b=check.body_b, distance=distance
+                )
                 for check in self._checked_pairs()
                 if {check.body_a, check.body_b} & self.bodies_of_arm[arm]
             }
@@ -440,8 +451,8 @@ class ArmCollisionPairs:
             *collision_manager.default_rules,
             *collision_manager.ignore_collision_rules,
         ]:
-            rule.update(self.world)
-            rule.apply_to_collision_matrix(collision_matrix)
+            rule.update(world=self.world)
+            rule.apply_to_collision_matrix(collision_matrix=collision_matrix)
         return collision_matrix.collision_checks
 
     def _bodies_moved_by(self, arm: Arm) -> set[Body]:
@@ -452,7 +463,7 @@ class ArmCollisionPairs:
         return {
             entity
             for entity in self.world.get_kinematic_structure_entities_of_branch(
-                first_joint.child
+                root=first_joint.child
             )
             if isinstance(entity, Body) and entity.has_collision()
         }
@@ -531,14 +542,16 @@ class ArmCollisionRecorder(StateChangeCallback):
         """
         :return: The joints whose positions are logged, in the order they are logged in.
         """
-        return [self._world.get_connection_by_name(name) for name in self.joint_names]
+        return [
+            self._world.get_connection_by_name(name=name) for name in self.joint_names
+        ]
 
     def on_state_change(self, **kwargs) -> None:
         collision_detector = self._world.collision_manager.collision_detector
         contacts = [
             contact
             for contact in collision_detector.check_collisions(
-                self._collision_matrix
+                collision_matrix=self._collision_matrix
             ).contacts
             if contact.distance <= 0.0
         ]

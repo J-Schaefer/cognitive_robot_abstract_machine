@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from experiments.trial_review.recording import BodyAttachment, RecordedTrial
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
@@ -102,9 +104,9 @@ class TrialReplay:
         with world.modify_world():
             for name in floating_body_names:
                 body = entities[name]
-                world.remove_connection(body.parent_connection)
+                world.remove_connection(connection=body.parent_connection)
                 world.add_connection(
-                    Connection6DoF.create_with_dofs(
+                    connection=Connection6DoF.create_with_dofs(
                         parent=world.root, child=body, world=world
                     )
                 )
@@ -133,7 +135,7 @@ class TrialReplay:
             str(dof.name): dof for dof in self.world.degrees_of_freedom
         }
         self._columns = self.world.state.column_indices(
-            [degrees_of_freedom[name] for name in trial.degree_of_freedom_names]
+            dofs=[degrees_of_freedom[name] for name in trial.degree_of_freedom_names]
         )
         self._attachments = {name: [] for name in self.floating_bodies}
         for attachment in trial.attachments:
@@ -172,10 +174,12 @@ class TrialReplay:
         if attachment.parent_name in self.floating_bodies:
             self._place(name=attachment.parent_name, time=time, placed=placed)
         root_T_parent = self.world.compute_forward_kinematics_np(
-            self.world.root, self._entities[attachment.parent_name]
+            root=self.world.root, tip=self._entities[attachment.parent_name]
         )
         # Looked up now, since a mirror of the world may have replaced the connection.
-        self._entities[name].parent_connection.origin = HomogeneousTransformationMatrix(
+        self._entities[
+            name
+        ].parent_connection.origin = HomogeneousTransformationMatrix3Dimensional(
             data=root_T_parent @ np.array(attachment.parent_T_body).reshape(4, 4),
             reference_frame=self.world.root,
         )
@@ -191,7 +195,7 @@ class TrialReplay:
         """
         return str(connection.parent.name) == attachment.parent_name and np.allclose(
             world.compute_forward_kinematics_np(
-                connection.parent, connection.child
+                root=connection.parent, tip=connection.child
             ).flatten(),
             attachment.parent_T_body,
             atol=1e-6,

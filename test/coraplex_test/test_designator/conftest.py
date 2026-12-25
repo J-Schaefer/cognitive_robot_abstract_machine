@@ -6,7 +6,9 @@ import pytest
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.semantic_annotations.cable import Cable
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world_description.connections import Connection6DoF
 from semantic_digital_twin.world_description.geometry import Box, Scale
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
@@ -23,12 +25,12 @@ def cable_hanger_world(daisy_world):
     """
     world = deepcopy(daisy_world)
     hanger_body = Body(
-        name=PrefixedName("hanger"),
-        collision=ShapeCollection([Box(scale=Scale(0.05, 0.05, 0.05))]),
-        visual=ShapeCollection([Box(scale=Scale(0.05, 0.05, 0.05))]),
+        name=PrefixedName(name="hanger"),
+        collision=ShapeCollection(shapes=[Box(scale=Scale(x=0.05, y=0.05, z=0.05))]),
+        visual=ShapeCollection(shapes=[Box(scale=Scale(x=0.05, y=0.05, z=0.05))]),
     )
 
-    hanger_pose = HomogeneousTransformationMatrix.from_xyz_quaternion(
+    hanger_pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
         pos_x=0.4,
         pos_y=0.0,
         pos_z=0.5,
@@ -40,13 +42,13 @@ def cable_hanger_world(daisy_world):
             world=world,
             parent=world.root,
             child=hanger_body,
-            name=PrefixedName("hanger_connection"),
+            name=PrefixedName(name="hanger_connection"),
             parent_T_connection_expression=hanger_pose,
         )
-        world.add_connection(hanger_connection)
+        world.add_connection(connection=hanger_connection)
 
         Cable.create_with_new_body_in_world(
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             world=world,
             hanging_from=hanger_body,
             length=0.3,
@@ -64,8 +66,10 @@ def immutable_cable_hanger_world(cable_hanger_world):
     The shared cable hanger world, its DAiSy and the context extensions of its plans,
     returned to its initial model and state after the test.
     """
-    snapshot = WorldSnapshot.capture(cable_hanger_world)
-    daisy = cable_hanger_world.get_semantic_annotations_by_type(DAiSy)[0]
+    snapshot = WorldSnapshot.capture(world=cable_hanger_world)
+    daisy = cable_hanger_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     yield cable_hanger_world, daisy, robot_extensions(daisy)
     snapshot.restore()
 
@@ -76,5 +80,5 @@ def mutable_cable_hanger_world(cable_hanger_world):
     A copy of the cable hanger world, its DAiSy and the context extensions of its plans.
     """
     world = deepcopy(cable_hanger_world)
-    daisy = world.get_semantic_annotations_by_type(DAiSy)[0]
+    daisy = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     return world, daisy, robot_extensions(daisy)

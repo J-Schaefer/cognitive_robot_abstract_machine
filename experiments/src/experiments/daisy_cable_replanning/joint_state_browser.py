@@ -214,7 +214,9 @@ class RobotView(WorldView):
             return
         if self.snapshot is not None:
             self.snapshot.stop()
-        self.snapshot = RobotSnapshot.of_cable_workcell(joint_names)
+        self.snapshot = RobotSnapshot.create_with_cable_workcell(
+            joint_names=joint_names
+        )
         self.rendering = self.snapshot
         self.viewpoint = self.snapshot.overview()
 

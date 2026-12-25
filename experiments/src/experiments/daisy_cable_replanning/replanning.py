@@ -51,7 +51,7 @@ from giskardpy.motion_statechart.tasks.joint_tasks import (
     JointWaypointPath,
 )
 from krrood.adapters.json_serializer import to_json
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from ompl import base as ompl_base
 from ompl import geometric as ompl_geometric
 from semantic_digital_twin.collision_checking.collision_detector import ClosestPoints
@@ -241,9 +241,12 @@ class ProbedJointState:
     The positions the connections had before probing.
     """
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        """
+        Look up where the state data holds the positions of :attr:`connections`.
+        """
         self._columns = self.world.state.column_indices(
-            [connection.dof for connection in self.connections]
+            dofs=[connection.dof for connection in self.connections]
         )
 
     def __enter__(self) -> Self:
@@ -284,7 +287,7 @@ class ProbedJointState:
         return [
             contact
             for contact in collision_detector.check_collisions(
-                collision_matrix
+                collision_matrix=collision_matrix
             ).contacts
             if contact.distance
             < allowed_distances[frozenset((contact.body_a, contact.body_b))]
@@ -330,7 +333,7 @@ class GoalConfigurationSampler:
     How many seeds are tried and how far they spread.
     """
 
-    def configurations_reaching(self, pose: Pose) -> list[np.ndarray]:
+    def configurations_reaching(self, *, pose: Pose3Dimensional) -> list[np.ndarray]:
         """
         :param pose: Where the tool frame is to be.
         :return: The distinct configurations of the arm's joints that inverse
@@ -342,14 +345,14 @@ class GoalConfigurationSampler:
         with ProbedJointState(world=self.world, connections=connections) as probe:
             for seed in self._seeds(connections):
                 probe.write(seed)
-                configuration = self._solve_from_current_state(pose)
+                configuration = self._solve_from_current_state(pose=pose)
                 if configuration is not None and self._is_distinct(
                     configuration, configurations
                 ):
                     configurations.append(configuration)
         return configurations
 
-    def _solve_from_current_state(self, pose: Pose) -> np.ndarray | None:
+    def _solve_from_current_state(self, *, pose: Pose3Dimensional) -> np.ndarray | None:
         """
         :return: The configuration inverse kinematics converges to from the joint state
             the world is in, or ``None`` if it does not converge to the pose.
@@ -360,7 +363,7 @@ class GoalConfigurationSampler:
             solution = InverseKinematicsSolver(self.world).solve(
                 root=self.root,
                 tip=self.arm.end_effector.tool_frame,
-                target=pose.homogeneous_matrix,
+                target=pose.to_coordinate_change(),
             )
         except IKSolverException:
             return None
@@ -453,7 +456,7 @@ class JointSpacePlanner:
             world=self.world, robot=self.robot
         ).collision_matrix_of(self.arm, self.parameters.collision_margin)
         return CollisionMatrix(
-            {
+            collision_checks={
                 check
                 for check in collision_matrix.collision_checks
                 if not {check.body_a, check.body_b} & self.ignored_bodies
@@ -694,7 +697,7 @@ class PlannedJointPathToPose(JointWaypointPath):
     Finds the joint configurations that put the arm's tool frame at the goal pose.
     """
 
-    goal_pose: Pose
+    goal_pose: Pose3Dimensional
     """
     Where the tool frame is brought.
     """
@@ -705,7 +708,7 @@ class PlannedJointPathToPose(JointWaypointPath):
     """
 
     def plan_waypoints(self) -> list[np.ndarray]:
-        goals = self.goal_sampler.configurations_reaching(self.goal_pose)
+        goals = self.goal_sampler.configurations_reaching(pose=self.goal_pose)
         waypoints = self.planner.plan(goals)
         self.replanning_log.record(waypoints)
         return waypoints
@@ -715,7 +718,7 @@ class PlannedJointPathToPose(JointWaypointPath):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class PathSinceMotionStart(EndedByOwner, MotionStatechartNode):
+class PathSinceMotionStart(MotionStatechartNode, EndedByOwner):
     """
     Remembers the joint states an arm passed since it started; observes False
     throughout.
@@ -823,13 +826,13 @@ class RecoveryBeforeStuckMotion(SequentialInsertion[StoppedWhenTrue]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.BEFORE
 
-    def is_applicable(self, plan_node: StoppedWhenTrue) -> bool:
+    def is_applicable(self, *, plan_node: StoppedWhenTrue) -> bool:
         return True
 
-    def anchor(self, plan_node: StoppedWhenTrue) -> StatechartNode:
+    def anchor(self, *, plan_node: StoppedWhenTrue) -> StatechartNode:
         return plan_node
 
-    def nodes_to_insert(self, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
         return [Sequence(name="recovery of the stuck motion", nodes=self.steps)]
 
 
@@ -891,7 +894,9 @@ class MovingArm:
             # The cable is soft and meant to be touched; the demo allows its collisions.
             ignored_bodies={
                 cable.root
-                for cable in self.world.get_semantic_annotations_by_type(Cable)
+                for cable in self.world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=Cable
+                )
             },
             illegal_configurations=illegal_configurations,
             parameters=parameters,
@@ -912,11 +917,13 @@ class MovingArm:
             IllegalJointStateDatabase.for_daisy_arms().joint_configurations(self.world),
         ).collision_matrix()
         return CollisionMatrix(
-            {
+            collision_checks={
                 CollisionCheck(
-                    check.body_a,
-                    check.body_b,
-                    manager.get_buffer_zone_distance(check.body_a, check.body_b)
+                    body_a=check.body_a,
+                    body_b=check.body_b,
+                    distance=manager.get_buffer_zone_distance(
+                        body_a=check.body_a, body_b=check.body_b
+                    )
                     + clearance,
                 )
                 for check in planned_pairs.collision_checks
@@ -950,9 +957,7 @@ class MovingArm:
             nodes=[
                 UpdateTemporaryCollisionRules(
                     name="allow collisions of the arm",
-                    temporary_rules=[
-                        AllowCollisionForBodies(allowed_collision_bodies=arm_bodies)
-                    ],
+                    temporary_rules=[AllowCollisionForBodies(bodies=arm_bodies)],
                 ),
                 path,
             ],
@@ -989,7 +994,7 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
     Where the planned paths are recorded.
     """
 
-    def is_applicable(self, plan_node: CartesianPose) -> bool:
+    def is_applicable(self, *, plan_node: CartesianPose) -> bool:
         """
         A goal is replanned in a :class:`~cramph.composites.Sequence`, which runs the
         recovery as a step before it.
@@ -1000,7 +1005,7 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
             and self._arm_moved_by(plan_node) is not None
         )
 
-    def apply(self, plan_node: CartesianPose) -> None:
+    def apply(self, *, plan_node: CartesianPose) -> None:
         robot = plan_node.context.require_extension(extension_type=RobotAccess).robot
         plan_node.statechart.replace(
             node=plan_node,
@@ -1027,7 +1032,7 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
         :return: The arm of the robot whose tool frame the goal moves, if any.
         """
         robot = goal.context.require_extension(extension_type=RobotAccess).robot
-        return MovingArm.arm_with_tool_frame(robot, goal.tip_link)
+        return MovingArm.arm_with_tool_frame(robot, goal.kinematic_chain.tip)
 
     @staticmethod
     def _copy_of(goal: CartesianPose) -> CartesianPose:
@@ -1039,6 +1044,6 @@ class ReplanningTransformation(PlanTransformation[CartesianPose], ABC):
         for handed_node in goal.nodes[len(goal.create_tasks()) :]:
             copy.add_node(node=replace(handed_node))
         goal.context.require_extension(extension_type=PlanRewriting).treat_as_offered(
-            copy
+            node=copy
         )
         return copy

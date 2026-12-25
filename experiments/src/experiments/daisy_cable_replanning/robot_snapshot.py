@@ -1,3 +1,7 @@
+"""
+Images of DAiSy in a given joint state.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -50,16 +54,20 @@ class RobotSnapshot(WorldRendering):
         self._self_collision_matrix = self.arm_pairs.self_collision_matrix(distance=0.0)
 
     @classmethod
-    def of_cable_workcell(cls, joint_names: list[str]) -> Self:
+    def create_with_cable_workcell(cls, *, joint_names: list[str]) -> Self:
         """
         :param joint_names: The joints a shown joint state gives positions of.
         :return: A snapshot of DAiSy with parked arms next to the nominal workcell.
         """
         world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
-        DAiSy.from_world(world)
-        robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+        DAiSy.from_world(world=world)
+        robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[
+            0
+        ]
         for arm in robot.all_arms:
-            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
+            arm.get_joint_state_by_type(state_type=StaticJointState.PARK).apply_to(
+                world=world
+            )
         # Before the workcell is added, so the post and hanger are not robot bodies.
         arm_pairs = ArmCollisionPairs(world=world, robot=robot)
         demo = DemoScript.daisy_cable_demo().load()
@@ -67,7 +75,9 @@ class RobotSnapshot(WorldRendering):
         return cls(
             world=world,
             robot=robot,
-            connections=[world.get_connection_by_name(name) for name in joint_names],
+            connections=[
+                world.get_connection_by_name(name=name) for name in joint_names
+            ],
             arm_pairs=arm_pairs,
             _simulation=cls._paused_simulation(world),
         )
@@ -92,7 +102,7 @@ class RobotSnapshot(WorldRendering):
             (
                 contact
                 for contact in detector.check_collisions(
-                    self._self_collision_matrix
+                    collision_matrix=self._self_collision_matrix
                 ).contacts
                 if contact.distance <= 0.0
             ),

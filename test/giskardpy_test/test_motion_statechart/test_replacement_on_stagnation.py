@@ -33,7 +33,7 @@ def _replaced_when_stuck(world: World, held_back: bool) -> TryInOrder:
     """
     (connection,) = world.connections
     motion = JointPositionList(
-        goal_state=JointState.from_mapping({connection: 0.9}), name="motion"
+        goal_state=JointState.from_mapping(mapping={connection: 0.9}), name="motion"
     )
     goal = TryInOrder(
         nodes=[
@@ -52,7 +52,7 @@ def _replaced_when_stuck(world: World, held_back: bool) -> TryInOrder:
     if held_back:
         statechart.add_node(
             node=JointPositionList(
-                goal_state=JointState.from_mapping({connection: 0.0}),
+                goal_state=JointState.from_mapping(mapping={connection: 0.0}),
                 name="holding back",
                 weight=motion.weight * 100,
             )

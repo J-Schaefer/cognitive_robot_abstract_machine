@@ -594,7 +594,9 @@ class CableDemoTrial:
         # OMPL draws from one generator per process, seeded once before any planner.
         ompl_util.RNG.setSeed(self.seed)
         world = self.world_with_parked_daisy()
-        robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+        robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[
+            0
+        ]
         motion_tracker = ActiveMotionTracker()
         ArmCollisionRecorder(
             _world=world,
@@ -684,10 +686,14 @@ class CableDemoTrial:
         :return: A new world of DAiSy with its arms parked, before the workcell is added.
         """
         world = URDFParser.from_file(file_path=DAiSy.get_ros_file_path()).create_world()
-        DAiSy.from_world(world)
-        robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+        DAiSy.from_world(world=world)
+        robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[
+            0
+        ]
         for arm in robot.all_arms:
-            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
+            arm.get_joint_state_by_type(state_type=StaticJointState.PARK).apply_to(
+                world=world
+            )
         return world
 
     def _write_recording(
@@ -837,7 +843,7 @@ class CableDemoTrial:
             at the arms and the cable hanger.
         """
         work_area = np.array([[-0.1, -0.2, 0.6], [0.9, 1.3, 1.5]])
-        pose = MujocoCamera.overview_pose(work_area, distance_factor=0.75)
+        pose = MujocoCamera.overview_pose(bounds=work_area, distance_factor=0.75)
         # MuJoCo orders the quaternion scalar first, Quaternion.to_np scalar last.
         x, y, z, w = pose.quaternion.to_np().tolist()
         camera = MujocoCamera(
@@ -847,7 +853,7 @@ class CableDemoTrial:
             quaternion=[w, x, y, z],
             resolution=[float(resolution.width), float(resolution.height)],
         )
-        world.root.add_simulator_property(camera)
+        world.root.add_simulator_property(simulator_property=camera)
         return camera
 
 
@@ -1040,7 +1046,7 @@ class CableDemoExperiment:
         demo = DemoScript.daisy_cable_demo().load()
         demo.CableWorkcell.find_or_add_to(
             world,
-            world.get_semantic_annotations_by_type(DAiSy)[0],
+            world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0],
             demo.CableWorkcellLayout(),
         )
         run_database.store(

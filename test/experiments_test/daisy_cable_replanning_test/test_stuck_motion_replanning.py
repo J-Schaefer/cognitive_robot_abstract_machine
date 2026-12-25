@@ -35,7 +35,8 @@ from experiments.daisy_cable_replanning.stuck_motion_replanning import (
 from experiments.daisy_gripper_demo.demo import ExecutionChoice
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.joint_tasks import FixedJointWaypointPath
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.world import World
 
@@ -55,12 +56,12 @@ def _replanning_log(tmp_path: Path) -> ReplanningLog:
     )
 
 
-def _target_ahead_of_the_right_tool_frame(world: World) -> Pose:
+def _target_ahead_of_the_right_tool_frame(world: World) -> Pose3Dimensional:
     """
     :return: A pose 10 cm along the x axis of the right tool frame.
     """
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
-    return Pose.from_xyz_rpy(
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
+    return Pose3Dimensional.from_xyz_rpy(
         x=0.1, reference_frame=robot.right_arm.end_effector.tool_frame
     )
 
@@ -72,7 +73,7 @@ def _prepared_plan(
     :return: A sequence holding the goal, rewritten by the transformation, and the
         executor that prepared it.
     """
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     executor = KinematicallySimulatedPlanExecutor(
         context=StatechartContext.with_extensions(
             world=world,
@@ -92,7 +93,7 @@ def _prepared_plan(
     plan = Sequence(nodes=[goal])
     statechart = Statechart(context=executor.context)
     statechart.add_node(node=plan)
-    executor.prepare(statechart)
+    executor.prepare(statechart=statechart)
     return plan, executor
 
 
@@ -100,9 +101,11 @@ def _right_arm_goal(world: World, allow_replanning: bool = True) -> CartesianPos
     """
     :return: A pose goal of the right tool frame to a target ahead of it.
     """
-    robot = world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
     return CartesianPose(
-        tip_link=robot.right_arm.end_effector.tool_frame,
+        kinematic_chain=KinematicChain(
+            root=world.root, tip=robot.right_arm.end_effector.tool_frame
+        ),
         goal_pose=_target_ahead_of_the_right_tool_frame(world),
         allow_replanning=allow_replanning,
     )
@@ -126,7 +129,10 @@ def test_stuck_goal_is_followed_by_a_path_planned_to_its_pose(
     assert type(replacement) is TryInOrder
     assert type(stopped_goal) is StoppedWhenTrue
     assert type(path) is JointPathToPose
-    assert (path.tip_link, path.goal_pose) == (original.tip_link, original.goal_pose)
+    assert (path.tip_link, path.goal_pose) == (
+        original.kinematic_chain.tip,
+        original.goal_pose,
+    )
 
 
 def test_goal_not_allowing_replanning_is_left_unchanged(
@@ -152,7 +158,9 @@ def test_path_planning_hands_a_path_from_where_the_arm_is(
     The chosen child follows waypoints from the arm's current joint state, and the path
     is logged.
     """
-    robot = parked_daisy_world.get_semantic_annotations_by_type(DAiSy)[0]
+    robot = parked_daisy_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=DAiSy
+    )[0]
     node = JointPathToPose(
         tip_link=robot.right_arm.end_effector.tool_frame,
         goal_pose=_target_ahead_of_the_right_tool_frame(parked_daisy_world),

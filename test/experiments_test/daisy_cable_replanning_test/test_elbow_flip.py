@@ -45,7 +45,8 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
 from experiments.daisy_cable_replanning.trials import CableDemoTrial, TrialFiles
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.joint_tasks import RetraceRecentJointStates
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.daisy import DAiSy
 from semantic_digital_twin.robots.robot_parts import Arm
@@ -62,7 +63,7 @@ def _robot(world: World) -> DAiSy:
     """
     :return: The DAiSy of the world.
     """
-    return world.get_semantic_annotations_by_type(DAiSy)[0]
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=DAiSy)[0]
 
 
 def _tool_pose(world: World, arm: Arm, positions: np.ndarray) -> np.ndarray:
@@ -71,7 +72,7 @@ def _tool_pose(world: World, arm: Arm, positions: np.ndarray) -> np.ndarray:
     """
     ProbedJointState(world=world, connections=arm.active_connections).write(positions)
     return world.compute_forward_kinematics_np(
-        world.root, arm.end_effector.tool_frame
+        root=world.root, tip=arm.end_effector.tool_frame
     ).copy()
 
 
@@ -200,9 +201,9 @@ def test_flip_path_refuses_to_flip_while_both_grippers_are_closed(
         _REACHING_RIGHT_ARM
     )
     for arm in _robot(parked_daisy_world).all_arms:
-        arm.end_effector.get_joint_state_by_type(GripperState.CLOSE).apply_to(
-            parked_daisy_world
-        )
+        arm.end_effector.get_joint_state_by_type(
+            state_type=GripperState.CLOSE
+        ).apply_to(world=parked_daisy_world)
 
     with pytest.raises(BothHandsHoldTheCable):
         path.plan_waypoints()
@@ -216,12 +217,12 @@ def test_flip_path_flips_while_one_gripper_is_closed(
         _REACHING_RIGHT_ARM
     )
     robot = _robot(parked_daisy_world)
-    robot.right_arm.end_effector.get_joint_state_by_type(GripperState.CLOSE).apply_to(
-        parked_daisy_world
-    )
-    robot.left_arm.end_effector.get_joint_state_by_type(GripperState.OPEN).apply_to(
-        parked_daisy_world
-    )
+    robot.right_arm.end_effector.get_joint_state_by_type(
+        state_type=GripperState.CLOSE
+    ).apply_to(world=parked_daisy_world)
+    robot.left_arm.end_effector.get_joint_state_by_type(
+        state_type=GripperState.OPEN
+    ).apply_to(world=parked_daisy_world)
 
     assert path.plan_waypoints()[0] == pytest.approx(_REACHING_RIGHT_ARM)
 
@@ -240,8 +241,11 @@ def test_flip_recovers_the_stuck_goal_after_retracing_if_asked(
     plan = Sequence(
         nodes=[
             CartesianPose(
-                tip_link=robot.right_arm.end_effector.tool_frame,
-                goal_pose=Pose(reference_frame=parked_daisy_world.root),
+                kinematic_chain=KinematicChain(
+                    root=parked_daisy_world.root,
+                    tip=robot.right_arm.end_effector.tool_frame,
+                ),
+                goal_pose=Pose3Dimensional(reference_frame=parked_daisy_world.root),
             )
         ]
     )
@@ -278,7 +282,7 @@ def test_flip_recovers_the_stuck_goal_after_retracing_if_asked(
     statechart = Statechart(context=executor.context)
     statechart.add_node(node=plan)
 
-    executor.prepare(statechart)
+    executor.prepare(statechart=statechart)
 
     (handled,) = plan.nodes
     steps = handled.failure_handling_strategy.transformation.steps
@@ -345,8 +349,11 @@ def test_flip_follows_the_retract_target_and_checks_only_without_avoidance(
     step = recovery.recovery_step(
         replanned=ReplannedGoal(
             goal=CartesianPose(
-                tip_link=robot.right_arm.end_effector.tool_frame,
-                goal_pose=Pose(reference_frame=parked_daisy_world.root),
+                kinematic_chain=KinematicChain(
+                    root=parked_daisy_world.root,
+                    tip=robot.right_arm.end_effector.tool_frame,
+                ),
+                goal_pose=Pose3Dimensional(reference_frame=parked_daisy_world.root),
             ),
             arm=robot.right_arm,
             robot=robot,

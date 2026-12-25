@@ -31,6 +31,72 @@ from krrood.entity_query_language.factories import an
 robot_pattern = an(ExampleRobot)(name="R2D2")
 ```
 
+## Fields a pattern does not state
+
+A field the pattern does not state takes any value: a selective backend finds every
+instance with any value there, and a generative backend generates one, as its
+`unstated_field_treatment` says (see [Underspecified Queries](underspecified.md)).
+
+## Any number of elements with `...`
+
+`...` stands for elements of a list, tuple or set, or for the value of a field that holds
+no collection: there a selective backend reads it as any value, and a generative backend
+generates it even where it would leave the field unset. `an(Type)(x=...)` on a field holding
+a collection, and `an(Type)(...)`, raise `MisplacedEllipsis`.
+
+In a list, every `...` stands for any number of elements at its place, none included:
+`[an(ExampleGripper), ...]` matches a list of one gripper too. The elements stated around
+`...` each need a place of their own, so `[an(ExampleGripper), ..., an(ExampleGripper)]`
+matches only lists of at least two elements:
+
+```{code-cell} ipython3
+from dataclasses import dataclass, field
+from krrood.entity_query_language.factories import an
+
+@dataclass(kw_only=True, eq=False)
+class ExamplePart:
+    name: str
+
+@dataclass(kw_only=True, eq=False)
+class ExampleGripper(ExamplePart):
+    pass
+
+@dataclass(kw_only=True)
+class ExampleArm:
+    parts: list[ExamplePart] = field(default_factory=list)
+
+gripper_last = ExampleArm(parts=[ExamplePart(name="link"), ExampleGripper(name="hand")])
+gripper_first = ExampleArm(parts=[ExampleGripper(name="hand"), ExamplePart(name="link")])
+arms = [gripper_last, gripper_first]
+
+first_part_a_gripper = an(ExampleArm)(parts=[an(ExampleGripper), ...]).from_(domain=arms)
+last_part_a_gripper = an(ExampleArm)(parts=[..., an(ExampleGripper)]).from_(domain=arms)
+print(list(first_part_a_gripper.evaluate()) == [gripper_first])
+print(list(last_part_a_gripper.evaluate()) == [gripper_last])
+```
+
+A set has no order: each pattern it states is matched by a distinct element, and a `...` in
+it allows further elements besides them. Without `...`, the set holds exactly the stated
+elements. A list stated for a set field raises `SequencePatternForUnorderedCollection`.
+
+```{code-cell} ipython3
+@dataclass(kw_only=True, eq=False)
+class ExampleToolRack:
+    tools: set[ExamplePart] = field(default_factory=set)
+
+only_a_gripper = ExampleToolRack(tools={ExampleGripper(name="hand")})
+gripper_and_link = ExampleToolRack(tools={ExampleGripper(name="hand"), ExamplePart(name="link")})
+racks = [only_a_gripper, gripper_and_link]
+
+holds_a_gripper = an(ExampleToolRack)(tools={an(ExampleGripper), ...}).from_(domain=racks)
+holds_only_a_gripper = an(ExampleToolRack)(tools={an(ExampleGripper)}).from_(domain=racks)
+print(list(holds_a_gripper.evaluate()) == racks)
+print(list(holds_only_a_gripper.evaluate()) == [only_a_gripper])
+```
+
+Elements stated between two `...` have no known position and raise
+`StatedElementsBetweenEllipsesInPattern`.
+
 ## A match reads like an instance
 
 A match stands for the instance it describes, so the operations you would write on that
@@ -38,7 +104,7 @@ instance are available on the match itself and build symbolic expressions: readi
 attribute, indexing, comparing and arithmetic.
 
 ```python
-robot = an(ExampleRobot)(name="R2D2").from_(world.robots)
+robot = an(ExampleRobot)(name="R2D2").from_(domain=world.robots)
 
 robot.where(robot.battery >= 50)   # an attribute of the matched instance
 robot.where(robot == known_robot)  # the instance itself
@@ -52,7 +118,7 @@ still takes its own:
 adder = an(ExampleAdder)(offset=1)   # the pattern
 adder.where(adder(10) == 11)         # calling the matched instance
 
-an(ExampleAdder)()(10)               # no pattern, still called through the second pair
+an(ExampleAdder)(10)               # no pattern, still called through the second pair
 ```
 
 A second pattern is a mistake the language still catches: a matched class whose instances
@@ -61,17 +127,17 @@ the match has been lowered.
 
 ## Binding to a domain with `.from_()`
 
-Chaining `.from_(domain)` after the call binds the match to a specific set of candidate objects.
+Chaining `.from_(domain=...)` after the call binds the match to a specific set of candidate objects.
 
 ```python
 from krrood.entity_query_language.factories import an, a
 
 # Create a variable for any 'Robot' in the 'world.robots' domain that matches the pattern
-r = an(ExampleRobot)(name="R2D2").from_(world.robots)
+r = an(ExampleRobot)(name="R2D2").from_(domain=world.robots)
 ```
 
 ```{hint}
-Use `an(Type)(...).from_(domain)` as the entry point for your structural queries when you need to
+Use `an(Type)(field=value).from_(domain=...)` as the entry point for your structural queries when you need to
 specify a domain, and `an(Type)` for nested child attributes. Use `the(...)` instead of `an(...)`
 when exactly one solution is expected.
 ```
@@ -103,11 +169,11 @@ The real power of the match API comes from nesting. You can describe deeply nest
 fixed_connection = a(FixedConnection)(
     parent=an(ExampleContainer)(name="C1"),
     child=an(ExampleHandle)(name="H1")
-).from_(world.connections)
+).from_(domain=world.connections)
 ```
 
 ```{note}
-`.from_(domain)` is syntactic sugar. Under the hood, it sets the match's domain, which is later used
+`.from_(domain=...)` is syntactic sugar. Under the hood, it sets the match's domain, which is later used
 to create a {py:func}`~krrood.entity_query_language.factories.variable`,
  selects it using {py:func}`~krrood.entity_query_language.factories.entity` and automatically adds the corresponding {py:meth}`~krrood.entity_query_language.query.query.Query.where` clauses.
 ```
@@ -146,7 +212,7 @@ world_connections = [ExampleConnection(c1, h1)]
 conn = the(ExampleConnection)(
     parent=an(ExampleContainer)(name="Bin"),
     child=an(ExampleHandle)(name="Grip")
-).from_(world_connections)
+).from_(domain=world_connections)
 
 # 2. Execute the query
 result = conn.first()

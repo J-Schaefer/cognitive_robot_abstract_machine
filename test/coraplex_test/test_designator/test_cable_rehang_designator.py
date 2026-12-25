@@ -11,7 +11,9 @@ from coraplex.robot_plans.actions.core.cable_actions import (
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.cable import Cable
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.world_entity import Body
@@ -29,17 +31,17 @@ def rotated_hanger_world():
     distinguishable from a world-frame offset with the same components.
     """
     world = World()
-    cable_post = Body(name=PrefixedName("cable_post"))
-    hanger_body = Body(name=PrefixedName("hanger"))
+    cable_post = Body(name=PrefixedName(name="cable_post"))
+    hanger_body = Body(name=PrefixedName(name="hanger"))
 
     with world.modify_world():
-        world.add_body(cable_post)
-        world.add_body(hanger_body)
+        world.add_body(body=cable_post)
+        world.add_body(body=hanger_body)
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=cable_post,
                 child=hanger_body,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=0.6,
                     y=0.4,
                     z=1.0,
@@ -49,7 +51,7 @@ def rotated_hanger_world():
             )
         )
         cable_annotation = Cable.create_with_new_body_in_world(
-            name=PrefixedName("cable"),
+            name=PrefixedName(name="cable"),
             world=world,
             hanging_from=hanger_body,
             length=0.3,

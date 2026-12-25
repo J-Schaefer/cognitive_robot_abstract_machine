@@ -16,13 +16,15 @@ from ...plan_running import run_plan
 def test_regrasp_identifies_holding_arm(mutable_cable_hanger_world):
     world, view, extensions = mutable_cable_hanger_world
 
-    cable_annotations = world.get_semantic_annotations_by_type(Cable)
+    cable_annotations = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
     assert len(cable_annotations) == 1
     cable_annotation = cable_annotations[0]
 
     grasp_action = CableGraspAction(
         cable_annotation=cable_annotation,
-        hanger_body=world.get_body_by_name(PrefixedName("hanger")),
+        hanger_body=world.get_body_by_name(name=PrefixedName(name="hanger")),
         grasp_offset=0.1,
         front_offset=0.1,
     )
@@ -31,7 +33,7 @@ def test_regrasp_identifies_holding_arm(mutable_cable_hanger_world):
 
     regrasp_action = CableRegraspAction(
         cable_annotation=cable_annotation,
-        hanger_body=world.get_body_by_name(PrefixedName("hanger")),
+        hanger_body=world.get_body_by_name(name=PrefixedName(name="hanger")),
     )
     run_plan(regrasp_action, extensions)
 
@@ -49,11 +51,13 @@ def test_regrasp_identifies_holding_arm(mutable_cable_hanger_world):
 def test_regrasp_cable_held_by_both_arms(mutable_cable_hanger_world):
     world, view, extensions = mutable_cable_hanger_world
 
-    cable_annotations = world.get_semantic_annotations_by_type(Cable)
+    cable_annotations = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Cable
+    )
     assert len(cable_annotations) == 1
     cable_annotation = cable_annotations[0]
 
-    hanger_body = world.get_body_by_name(PrefixedName("hanger"))
+    hanger_body = world.get_body_by_name(name=PrefixedName(name="hanger"))
     run_plan(ParkArmsAction(arms=view.all_arms), extensions)
     run_plan(
         CableGraspAction(

@@ -1,3 +1,7 @@
+"""
+Monitors of the positions of joints.
+"""
+
 from __future__ import annotations
 
 from collections import deque
@@ -6,17 +10,20 @@ from dataclasses import dataclass, field
 import krrood.symbolic_math.symbolic_math as sm
 import numpy as np
 from semantic_digital_twin.world_description.connections import (
-    RevoluteConnection,
+    ScrewAxisConnection,
     ActiveConnection1DOF,
 )
 from cramph.data_types import ObservationStateValue
 from cramph.node import EndedByOwner
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
+from giskardpy.motion_statechart.mixins import HasThresholdParameter
 from cramph.node import NodeArtifacts
+
+# %% joint monitors
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class JointPositionReached(EndedByOwner, MotionStatechartNode):
+class JointPositionReached(MotionStatechartNode, EndedByOwner, HasThresholdParameter):
     """
     Monitors if a joint position is reached within a certain threshold.
     """
@@ -31,17 +38,17 @@ class JointPositionReached(EndedByOwner, MotionStatechartNode):
     Target position to monitor.
     """
 
-    threshold: float = 0.01
-    """
-    Threshold for position error.
-    """
-
     def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: The observation that the connection is within the threshold of the
+            target position, measured along the shortest angle for a revolute connection
+            without position limits.
+        """
         current = self.connection.dof.variables.position
         if (
-            isinstance(self.connection, RevoluteConnection)
-            and not self.connection.dof.has_position_limits()
-        ):
+            isinstance(self.connection, ScrewAxisConnection)
+            and self.connection.behaves_like_a_revolute_connection
+        ) and not self.connection.dof.has_position_limits():
             error = sm.shortest_angular_distance(current, self.position)
         else:
             error = self.position - current
@@ -96,7 +103,7 @@ class JointConfigurationSet:
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class CloseToJointConfigurations(EndedByOwner, MotionStatechartNode):
+class CloseToJointConfigurations(MotionStatechartNode, EndedByOwner):
     """
     Observes True while the connections are closer than :attr:`threshold` to a
     configuration of a set, and remembers the last positions they held while at least
@@ -150,7 +157,7 @@ class CloseToJointConfigurations(EndedByOwner, MotionStatechartNode):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class RecentJointStates(EndedByOwner, MotionStatechartNode):
+class RecentJointStates(MotionStatechartNode, EndedByOwner):
     """
     Remembers the positions the connections held in the last :attr:`control_cycles`
     control cycles while it runs; observes False throughout.
