@@ -896,7 +896,8 @@ class CableRegraspAction(CableAction):
 
     After the initial grasp, one arm holds the cable and the other arm is free. This
     action positions the cable horizontally above the table and has the free arm grasp
-    the other end of the cable. After execution both arms hold the cable.
+    the other end of the cable. Both arms then spread the cable, unless
+    :attr:`releases_after_handover`, and the arm that held it first lets go.
     """
 
     regrasp_height: float = field(default=0.5)
@@ -914,6 +915,13 @@ class CableRegraspAction(CableAction):
     """
     Distance in metres along the hanger's front-facing axis from the world origin to the
     center of the cable.
+    """
+
+    releases_after_handover: bool = False
+    """
+    Whether the hand that held the cable first lets go of it as soon as the other one
+    holds it, so that the motions that follow may be replanned, rather than after both
+    hands spread the cable.
     """
 
     def create_steps(self) -> list[StatechartNode]:
@@ -995,6 +1003,8 @@ class CableRegraspAction(CableAction):
         print(f"Target hold spread pose: {hold_spread_pose.position}")
         print(f"Target free spread pose: {free_spread_pose.position}")
 
+        release = _open_gripper_motion(holding_arm_end_effector)
+
         return [
             _open_gripper_motion(free_arm_end_effector),
             ParkArmsAction(arms=[holding_arm]),
@@ -1023,41 +1033,42 @@ class CableRegraspAction(CableAction):
                 branch_root=self.cable_annotation.root,
                 new_parent=free_arm_end_effector.tool_frame,
             ),
+            *([release] if self.releases_after_handover else []),
             self._move_tool_center_point(
                 target=translate_pose_along_local_axis(
                     pose=free_grasp_pose, axis=[0, 1, 0], distance=0.3
                 ),
                 arm=free_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
             self._move_tool_center_point(
                 target=translate_pose_along_local_axis(
                     pose=free_grasp_pose, axis=[0, 1, 0], distance=0.05
                 ),
                 arm=free_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
             self._move_tool_center_point(
                 inter_holding_arm_pose,
                 holding_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
             self._move_tool_center_point(
                 inter_free_arm_pose,
                 free_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
             self._move_tool_center_point(
                 free_spread_pose,
                 free_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
             self._move_tool_center_point(
                 hold_spread_pose,
                 holding_arm,
-                allow_replanning=False,
+                allow_replanning=self.releases_after_handover,
             ),
-            _open_gripper_motion(holding_arm_end_effector),
+            *([] if self.releases_after_handover else [release]),
         ]
 
     def _build_mid_pose(

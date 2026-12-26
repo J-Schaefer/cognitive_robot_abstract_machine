@@ -1,0 +1,379 @@
+"""
+The command line of the DAiSy cable recovery experiments.
+"""
+
+from __future__ import annotations
+
+import sys
+from argparse import ArgumentParser, Namespace
+from pathlib import Path
+
+from experiments.daisy_cable_recovery.comparison import RunComparison
+from experiments.daisy_cable_recovery.exceptions import IncompatibleTrialOptions
+from experiments.daisy_cable_recovery.goals import DemoGoal
+from experiments.daisy_cable_recovery.monitor_evaluation import (
+    CauseLabels,
+    MonitorEvaluation,
+)
+from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault
+from experiments.daisy_cable_recovery.trials import (
+    Command,
+    PlannedTrial,
+    RecoveryKind,
+    RecoveryRun,
+    RecoveryTrial,
+    RecoveryTrialFiles,
+    TrialOption,
+    TrialSettings,
+)
+from experiments.daisy_cable_replanning.trials import TaskVariation
+
+# %% command line
+
+
+def run_from_command_line() -> None:
+    """
+    Run the command the command line names.
+    """
+    arguments, trial_options = _parser().parse_known_args()
+    if arguments.command != Command.REPLAN and trial_options:
+        _parser().error(f"unrecognized arguments: {' '.join(trial_options)}")
+    match arguments.command:
+        case Command.TRIAL:
+            _trial(arguments).run()
+        case Command.REPLAN:
+            _replan(arguments=arguments, trial_options=trial_options)
+        case Command.COMPARE:
+            _compare(arguments)
+        case Command.LABEL_CAUSES:
+            labels = CauseLabels.from_records(records=_records(arguments.run))
+            RecoveryRun(
+                output_directory=arguments.output, workers=arguments.workers
+            ).run(trials=labels.planned_trials())
+        case Command.EVALUATE_MONITORS:
+            _evaluate_monitors(arguments)
+
+
+def _trial(arguments: Namespace) -> RecoveryTrial:
+    """
+    :return: The trial the arguments of the :attr:`Command.TRIAL` command describe.
+    """
+    # Everything behind the number, the seed and the directory describes the trial.
+    options = _trial_option_parser_of_run().parse_known_args(sys.argv[2:])[1]
+    return RecoveryTrial(
+        number=arguments.number,
+        seed=arguments.seed,
+        files=RecoveryTrialFiles(
+            directory=arguments.directory, number=arguments.number
+        ),
+        settings=trial_settings(options),
+        options=options,
+        ticks_per_sample=arguments.ticks_per_sample,
+    )
+
+
+def _replan(*, arguments: Namespace, trial_options: list[str]) -> None:
+    """
+    Run the trials of the :attr:`Command.REPLAN` command.
+
+    :param trial_options: The options every trial runs with.
+    """
+    # Refuses wrong options before the first trial starts.
+    trial_settings(trial_options)
+    seeds = arguments.seeds or range(
+        arguments.first_seed, arguments.first_seed + arguments.trials
+    )
+    RecoveryRun(
+        output_directory=arguments.output,
+        workers=arguments.workers,
+        memory_limit=arguments.memory_limit,
+    ).run(
+        trials=[
+            PlannedTrial(number=seed, seed=seed, options=trial_options)
+            for seed in seeds
+        ]
+    )
+
+
+def _compare(arguments: Namespace) -> None:
+    """
+    Print how the runs of the :attr:`Command.COMPARE` command agree with the reference.
+    """
+    reference = _records(arguments.reference)
+    comparisons = [
+        RunComparison.from_records(
+            name=run.name,
+            reference=reference,
+            branch=_records(run),
+            tolerance=arguments.tolerance,
+        )
+        for run in arguments.runs
+    ]
+    print(RunComparison.table_header())
+    for comparison in comparisons:
+        print(comparison.table_row())
+    print()
+    for comparison in comparisons:
+        for difference in comparison.differences():
+            print(difference)
+
+
+def _evaluate_monitors(arguments: Namespace) -> None:
+    """
+    Print the scores of the monitors of a run, and how often the diagnosis names the
+    true cause if the run was labelled.
+    """
+    records = _records(arguments.run)
+    print(MonitorEvaluation(records=records).describe())
+    if arguments.labels is not None:
+        print()
+        print(
+            CauseLabels.from_records(records=records).describe(
+                repetitions=_records(arguments.labels), tolerance=arguments.tolerance
+            )
+        )
+
+
+def _records(run: Path) -> list:
+    """
+    :return: The records of the run in the directory.
+    """
+    return RecoveryRun(output_directory=run).database.records()
+
+
+# %% options of a trial
+
+
+def trial_settings(options: list[str]) -> TrialSettings:
+    """
+    :param options: The options of a trial, see :attr:`RecoveryTrialRecord.options`.
+    :return: The settings the options describe.
+    :raises IncompatibleTrialOptions: If the options contradict each other.
+    """
+    arguments = _trial_option_parser().parse_args(options)
+    settings = TrialSettings(
+        task_variation=arguments.task_variation,
+        identifier_seed=arguments.identifier_seed,
+        recovery=arguments.recovery,
+        stagnation_timeout=arguments.stagnation_timeout,
+        contact_distance=arguments.contact_distance,
+        turn_before=arguments.turn_before,
+        releases_after_handover=arguments.releases_after_handover,
+        releases_on_trigger=arguments.releases_on_trigger,
+        forearm_hanger_buffer=arguments.forearm_hanger_buffer,
+        logs_triggers_only=arguments.logs_triggers_only,
+        fault=_fault(arguments),
+        removed_cause=arguments.removed_cause,
+        trigger_goal=arguments.trigger_goal,
+    )
+    if settings.logs_triggers_only and (
+        settings.recovery is not RecoveryKind.NONE or settings.releases_on_trigger
+    ):
+        raise IncompatibleTrialOptions(
+            reason=f"{TrialOption.LOG_TRIGGERS_ONLY} never stops a goal, so nothing "
+            "recovers one."
+        )
+    if settings.removed_cause and not settings.logs_triggers_only:
+        raise IncompatibleTrialOptions(
+            reason=f"{TrialOption.REMOVE_CAUSE} acts on a stall that "
+            f"{TrialOption.LOG_TRIGGERS_ONLY} observes."
+        )
+    if settings.recovery is RecoveryKind.WRIST_ANGLE and settings.trigger_goal is None:
+        raise IncompatibleTrialOptions(
+            reason=f"{RecoveryKind.WRIST_ANGLE} recovers the goal "
+            f"{TrialOption.AT_TRIGGER} names."
+        )
+    if settings.releases_after_handover and settings.releases_on_trigger:
+        raise IncompatibleTrialOptions(
+            reason="after an early release no goal has both hands on the cable."
+        )
+    if len(settings.removed_cause) > 2:
+        raise IncompatibleTrialOptions(
+            reason=f"{TrialOption.REMOVE_CAUSE} takes a joint or two bodies."
+        )
+    return settings
+
+
+def _fault(arguments: Namespace) -> InjectedFault | None:
+    """
+    :return: The fault the arguments inject, ``None`` if they do not.
+    """
+    if arguments.fault is None:
+        return None
+    kind, joint, goal = arguments.fault
+    return InjectedFault(
+        kind=FaultKind(kind), joint=joint, goal=str(DemoGoal.from_text(text=goal))
+    )
+
+
+def _trial_option_parser() -> ArgumentParser:
+    """
+    :return: The parser of the options that describe what a trial does.
+    """
+    defaults = TrialSettings()
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument(
+        "--task-variation",
+        type=TaskVariation,
+        choices=list(TaskVariation),
+        default=defaults.task_variation,
+        help="how far the trials vary the task around the nominal demo",
+    )
+    parser.add_argument(
+        "--identifier-seed",
+        type=int,
+        default=defaults.identifier_seed,
+        help="seed of the identifiers of the bodies; another one changes a trial by "
+        "rounding errors only",
+    )
+    parser.add_argument(
+        TrialOption.RECOVERY,
+        type=RecoveryKind,
+        choices=list(RecoveryKind),
+        default=defaults.recovery,
+        help="how a goal that stalls or nearly collides is recovered",
+    )
+    parser.add_argument(
+        "--stagnation-timeout",
+        type=float,
+        default=defaults.stagnation_timeout,
+        help="simulated seconds without progress after which a goal stalls",
+    )
+    parser.add_argument(
+        "--contact-distance",
+        type=float,
+        default=defaults.contact_distance,
+        help="distance in metres below which two bodies nearly collide",
+    )
+    parser.add_argument(
+        "--turn-before",
+        type=lambda text: DemoGoal.from_text(text=text),
+        metavar="GOAL",
+        help="turn the shoulder pan before this goal, such as regrasp#1, without "
+        "waiting for a trigger",
+    )
+    parser.add_argument(
+        "--early-release",
+        dest="releases_after_handover",
+        action="store_true",
+        help="open the first gripper right after the second one closed in the regrasp, "
+        "and allow replanning from there",
+    )
+    parser.add_argument(
+        "--release-on-trigger",
+        dest="releases_on_trigger",
+        action="store_true",
+        help="also recover the goals of the regrasp with both hands on the cable, by "
+        "opening the first gripper, retreating and turning the shoulder pan",
+    )
+    parser.add_argument(
+        "--forearm-hanger-buffer",
+        type=float,
+        help="buffer zone in metres of the forearms to the post and the hanger",
+    )
+    parser.add_argument(
+        TrialOption.LOG_TRIGGERS_ONLY,
+        dest="logs_triggers_only",
+        action="store_true",
+        help="record when every monitor fires, without stopping a goal",
+    )
+    parser.add_argument(
+        TrialOption.INJECT_FAULT,
+        dest="fault",
+        nargs=3,
+        metavar=("KIND", "JOINT", "GOAL"),
+        help=f"hold a joint back while a goal runs; KIND is one of {list(FaultKind)}",
+    )
+    parser.add_argument(
+        TrialOption.REMOVE_CAUSE,
+        dest="removed_cause",
+        nargs="+",
+        default=[],
+        metavar="NAME",
+        help="once a goal stalls, remove the restriction of this joint, or the buffer "
+        "zone between these two bodies",
+    )
+    parser.add_argument(
+        TrialOption.AT_TRIGGER,
+        dest="trigger_goal",
+        type=lambda text: DemoGoal.from_text(text=text),
+        metavar="GOAL",
+        help=f"the goal whose stall {TrialOption.REMOVE_CAUSE} and "
+        f"{TrialOption.RECOVERY} {RecoveryKind.WRIST_ANGLE} act on",
+    )
+    return parser
+
+
+def _trial_option_parser_of_run() -> ArgumentParser:
+    """
+    :return: The parser of the options that tell the trials of a run apart, and of how
+        they are recorded.
+    """
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument(TrialOption.NUMBER, type=int, required=True)
+    parser.add_argument(TrialOption.SEED, type=int, required=True)
+    parser.add_argument(TrialOption.DIRECTORY, type=Path, required=True)
+    parser.add_argument(
+        "--ticks-per-sample", type=int, default=RecoveryTrial.ticks_per_sample
+    )
+    return parser
+
+
+def _parser() -> ArgumentParser:
+    """
+    :return: The parser of the command line.
+    """
+    parser = ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        Command.TRIAL,
+        help="run the demo once",
+        parents=[_trial_option_parser_of_run(), _trial_option_parser()],
+        allow_abbrev=False,
+    )
+
+    replan = commands.add_parser(
+        Command.REPLAN,
+        help="run the demo for many seeds",
+        epilog="Every further option is handed to the trials; see trial --help.",
+        allow_abbrev=False,
+    )
+    replan.add_argument("--trials", type=int, default=200)
+    replan.add_argument("--first-seed", type=int, default=0)
+    replan.add_argument(
+        "--seeds", type=int, nargs="+", help="run these seeds instead of a range"
+    )
+    replan.add_argument("--memory-limit", default=RecoveryRun.memory_limit)
+
+    compare = commands.add_parser(
+        Command.COMPARE, help="compare runs of the same seeds at their triggers"
+    )
+    compare.add_argument("--reference", type=Path, required=True)
+    compare.add_argument("--runs", type=Path, nargs="+", required=True)
+
+    label = commands.add_parser(
+        Command.LABEL_CAUSES,
+        help="repeat every stalled trial once per suspected cause, without that cause",
+    )
+    label.add_argument("--run", type=Path, required=True)
+
+    evaluate = commands.add_parser(
+        Command.EVALUATE_MONITORS,
+        help="count the false alarms and missed failures of the monitors",
+    )
+    evaluate.add_argument("--run", type=Path, required=True)
+    evaluate.add_argument(
+        "--labels", type=Path, help=f"output of {Command.LABEL_CAUSES} for the run"
+    )
+
+    for command in (replan, label):
+        command.add_argument("--output", type=Path, required=True)
+        command.add_argument("--workers", type=int, default=RecoveryRun.workers)
+    for command in (compare, evaluate):
+        command.add_argument(
+            "--tolerance",
+            type=float,
+            default=0.0,
+            help="largest joint difference in radians that counts as none",
+        )
+    return parser

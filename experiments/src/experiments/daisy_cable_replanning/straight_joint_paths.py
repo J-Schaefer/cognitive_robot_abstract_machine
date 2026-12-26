@@ -74,7 +74,7 @@ class StraightJointPath(JointWaypointPath, ABC):
             margin.
         """
         arms = self.moving_arm.robot.all_arms
-        if all(self._is_closed(end_effector=arm.end_effector) for arm in arms):
+        if all(self.is_closed(end_effector=arm.end_effector) for arm in arms):
             raise BothHandsHoldTheCable(arm=self.moving_arm.arm.name.name)
         start = np.array([connection.position for connection in self.connections])
         candidates = self.goal_configurations(start=start)
@@ -159,7 +159,7 @@ class StraightJointPath(JointWaypointPath, ABC):
         return list(np.linspace(start, goal, steps + 1))
 
     @staticmethod
-    def _is_closed(*, end_effector: EndEffector) -> bool:
+    def is_closed(*, end_effector: EndEffector) -> bool:
         """
         :return: Whether every finger of the gripper is nearer its closed than its open
             position; in the cable demo a closed gripper holds the cable.

@@ -1,0 +1,191 @@
+# DAiSy cable demo: which recovery fixes which failure
+
+A new series of experiments, in this order:
+1. determine the exact recovery strategies,
+2. build and test the replanning pipeline that chooses among them,
+3. test the whole demo in simulation and on the real robot.
+
+It starts from the results of `experiments.daisy_cable_replanning` (series 1 to 20) and
+imports the parts it reuses from there: triggers, retreats, the pan turn, the workcell
+noise. Results go to `experiments/results/daisy_cable_recovery/`, where every experiment has
+a `notes.md` with its settings, results and open questions.
+
+| level | starts from | question | experiments | state |
+|---|---|---|---|---|
+| Preparation | demo start | Are runs and measurements reproducible? | Pre-1 branching | implemented |
+| | | Do the monitors detect the right thing? | Pre-2 monitors | implemented |
+| A. Strategies | trigger states, development seeds | Which strategy fixes which failure? | A1, A2, A4 | open |
+| | | What fixes `regrasp#5`? | A3 | options implemented |
+| B. Pipeline | held-out seeds | Does it choose and execute correctly? | B1 | open |
+| C. Full demo | new seeds | Does it raise the completion rate? | C1, C2 | open |
+
+| seed set | seeds | `--task-variation` | used by |
+|---|---|---|---|
+| development, normal | 0–199 | `post-placement` | Pre-1, Pre-2, level A |
+| development, wide | 0–499 | `wide` | Pre-2, A1, A2 |
+| held-out | 500–999 | `wide` | B1 |
+| final | 1000–1999 | `wide` | C1 |
+
+## Files
+
+| file | what it holds |
+|---|---|
+| `goals.py` | `DemoGoal`, `DemoGoalTracker`: naming goals and counting their attempts |
+| `monitors.py` | the new monitors and triggers, and `TriggerObservation`, which observes without stopping |
+| `records.py` | `TriggerRecord`, `RecoveryTrialRecord`, `TrialOutcome`, and the recorder |
+| `interventions.py` | early turn, early release, release on trigger (S6), wrist angle recovery |
+| `faults.py` | `FaultInjection`, `CauseRemoval` |
+| `trials.py` | `TrialSettings`, `RecoveryTrial` (one run), `RecoveryRun` (many, one database) |
+| `comparison.py` | comparing runs at their triggers |
+| `monitor_evaluation.py` | false alarms, missed failures, cause labels |
+| `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
+
+## Running
+
+```bash
+source /opt/ros/jazzy/setup.bash && source ~/ros2_ws/install/setup.bash
+cd <repository root>
+# once, and after every change of a recorded dataclass
+python scripts/regenerate_all_orm.py
+
+E="python -m experiments.daisy_cable_recovery"
+S=experiments/results/daisy_cable_recovery/my_run
+$E trial --number 0 --seed 0 --directory /tmp/trial --recovery pan-turn    # one trial
+$E replan --output $S/a --trials 50 --workers 6 --recovery pan-turn        # many
+$E replan --output $S/b --seeds 3 25 44 --recovery pan-turn --early-release
+$E compare --reference $S/a --runs $S/b
+python -m experiments.trial_review $S/a/trials.sqlite                      # look at them
+```
+
+- `replan` hands every option it does not know to the trials; `trial --help` lists them.
+- An interrupted `replan` continues where it stopped. It refuses to add trials with other
+  options to a run.
+- Collision avoidance is always on except in homing, and a trial always ends on a
+  collision violation or after 5 s without progress.
+- 50 trials take about 6 minutes with 6 workers.
+
+> [!WARNING]
+> Do not edit the package while a run goes on. Every trial imports it anew.
+
+### Options of a trial
+
+| option | effect |
+|---|---|
+| `--recovery none\|pan-turn\|wrist-angle` | `pan-turn` is the setup of series 18: stop on a stall or near contact, retrace the motion, checked pan turn, once per goal |
+| `--stagnation-timeout 1.5` | seconds without progress until a goal stalls |
+| `--contact-distance 0.001` | distance in metres that counts as near contact |
+| `--turn-before regrasp#2` | pan turn of the goal's arm before the goal, without a trigger |
+| `--early-release` | the first gripper opens right after the second one closed; the goals that follow allow replanning |
+| `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, by checking the other grip, opening the first gripper, retracing and turning |
+| `--forearm-hanger-buffer 0.01` | buffer zone of both forearms to post and hanger; the grippers keep 2 mm |
+| `--log-triggers-only` | S0: every monitor records when it fires and stops nothing |
+| `--inject-fault KIND JOINT GOAL` | `hold`, `spring` or `limit` on a joint while the goal runs |
+| `--remove-cause NAME [NAME]` | at the stall, removes the limit and fault of a joint, or the buffer zone of two bodies |
+| `--at-trigger GOAL` | the goal whose stall `--remove-cause` and `--recovery wrist-angle` act on |
+| `--identifier-seed 0` | see *Reproducibility* |
+| `--task-variation wide` | the wide workcell noise of series 19 |
+
+## How it works
+
+### Goal names
+
+A goal is named by its place in the plan, such as `regrasp#5`, and counts its attempts.
+This differs from series 1 to 20, which gave a goal that ran again after a recovery the
+next number:
+
+| series 18 to 20 | here |
+|---|---|
+| stuck again at `rehang#2` after a recovery at `rehang#1` | `rehang#1`, attempt 2 |
+| stuck again at `grasp#4` after a recovery at `grasp#3` | `grasp#3`, attempt 2 |
+
+The names of runs without a recovery are the same in both. The pan turn is therefore weak
+at **`rehang#1`**; `rehang#2` is where its second attempt was counted.
+
+### Reproducibility
+
+Two runs of series 18 and 20 with the same seeds ended differently in 4 of 200 trials, and
+the source was not found. It is the random identifiers of the world's bodies:
+- They order the two bodies of every checked pair and the pairs themselves, which changes
+  the controller's input by rounding errors (1e-12 rad and less).
+- A later goal can amplify that to a different path. Seeds 31 and 91 did.
+
+Trials now draw the identifiers from a seeded generator (`reproducible_identifiers`), so
+the same options give the same trial, bit for bit, whatever else the machine does.
+
+> [!NOTE]
+> This makes a run repeatable, not robust. A seed on the edge still ends one way or the
+> other depending on `--identifier-seed`. Repeating a branch with the same identifiers
+> says nothing about that; repeat it with other ones to measure the spread.
+
+### Branching
+
+A branch runs the demo again from the start with one option changed. Runs without
+recovery, with `--log-triggers-only` and with `--recovery pan-turn` are bit-identical up
+to the first trigger that stops a goal (checked at every tick for seeds 0, 3 and 176).
+`compare` checks it for every seed: the column *same state at first stop* counts the valid
+branches.
+
+### Records
+
+`trials.sqlite` of a run holds, besides the recordings for `trial_review`, one
+`RecoveryTrialRecord` per trial: options, outcome from a fixed list, failing goal and
+attempt, close pairs at the end, and one `TriggerRecord` per trigger with goal, attempt,
+monitor and setting, time, exact positions of both arms, close pairs, closed grippers,
+what the cable is attached to, and the joints at fault.
+
+### Monitors
+
+| monitor | fires when |
+|---|---|
+| stalling | no progress for the timeout, optionally only while elbow and wrist stand still |
+| stalling clear of collisions | the same with no pair inside its buffer zone |
+| near contact | a pair is closer than the distance |
+| wrist singularity | over 1 s, wrist_1 and wrist_3 turn at least 0.10 rad each so that they cancel out, with wrist_2 within 0.1 rad of 0 or ±π |
+| oscillation | no progress for the timeout while a joint covers more than 0.05 rad in 1 s |
+| joints not following | over 1 s, a joint moves 0.05 rad more or less than commanded |
+
+The joint limits blocking a stalled goal come from Giskard's
+`find_blocked_position_limits`. The 0.1 rad of wrist_2 come from series 12.
+
+- **Oscillation** also records, per joint, the distance covered and the net movement over
+  the last second. A long path with little net movement is an oscillation; a long path
+  alone is normal motion. The net movement is only recorded so far, not required.
+- **Wrist singularity** only labels stalls and is left out of the false alarms, since many
+  goals pass a singularity and are reached. Turns of 0.05, 0.10 and 0.15 rad are compared;
+  0.10 is the one the diagnosis uses.
+- **Joints not following** keeps 0.05 rad in simulation and is set again for C2.
+- **Near contact** is compared at 1, 2, 3, 5 and 10 mm. The recovery still triggers at
+  `--contact-distance`, 1 mm by default as in series 18.
+
+Joints not following reads the command from the velocity in the world state. That is the
+command in simulation; on the real robot it has to be checked first (C2).
+
+### Faults
+
+A fault is measured from where the joint is when its goal first starts, and is off while a
+recovery runs. `hold` stops the joint, `spring` stops it gradually within 0.3 rad (free on
+the way back), and `limit` puts its position limits 0.1 rad to either side.
+
+### Cause labels
+
+`label-causes` repeats every stalled trial of a log-only run once per suspect: the buffer
+zone of each pair inside it, each joint at a limit or with a fault, and the wrist
+singularity if its monitor fired. The cause is removed on the tick the stall is seen, so
+the repetition is the same trial up to there. A cause is confirmed if
+- the goal is reached, or
+- the pair whose buffer zone was removed touches: avoidance did hold the arm, and rightly.
+
+For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instead.
+
+> [!NOTE]
+> Restarting the goal is a change of its own, so a confirmed wrist singularity next to
+> another confirmed cause is weak evidence.
+
+## Preparation experiments
+
+- `run_pre_1.sh` runs 50 seeds three times with the setup of series 18, and twice more with
+  other identifiers.
+- `run_pre_2.sh` observes all monitors on 200 normal and 500 wide seeds and on the trials
+  with a fault, then labels the causes. Every setting to compare runs in the same trial:
+  stalling at 1.5, 3 and 4.5 s with and without waiting for the joints, near contact at 1,
+  2, 3, 5 and 10 mm, wrist turns of 0.05, 0.10 and 0.15 rad.
