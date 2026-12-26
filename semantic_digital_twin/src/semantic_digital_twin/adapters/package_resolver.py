@@ -8,6 +8,7 @@ import glob
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 from semantic_digital_twin.exceptions import (
@@ -188,6 +189,44 @@ class PackageUriResolver(PathResolver):
             package_name, relative_path = rest.split("/", 1)
         base = self.locator.resolve(package_name=package_name)
         return os.path.join(base, relative_path)
+
+    @classmethod
+    def uri_of_shared_file(cls, *, path: Path) -> str | None:
+        """
+        :param path: A file's path, which does not have to exist.
+        :return: The ``package://`` URI of the file, or ``None`` if it does not lie
+            in a package's share directory.
+        """
+        parts = path.parts
+        if "share" not in parts[:-2]:
+            return None
+        share_index = len(parts) - 1 - parts[::-1].index("share")
+        return "package://" + "/".join(parts[share_index + 1 :])
+
+
+@dataclass(kw_only=True)
+class RelocatedShareFileResolver(PathResolver):
+    """
+    Resolves the absolute path of a shared package file that has moved, for example
+    because its workspace was rebuilt with another install layout.
+    """
+
+    package_resolver: PackageUriResolver = field(default_factory=PackageUriResolver)
+    """
+    Finds the package's share directory in the current installation.
+    """
+
+    def supports(self, *, uri: str) -> bool:
+        return (
+            os.path.isabs(uri)
+            and not os.path.exists(uri)
+            and self.package_resolver.uri_of_shared_file(path=Path(uri)) is not None
+        )
+
+    def resolve(self, *, uri: str) -> str:
+        return self.package_resolver.resolve(
+            uri=self.package_resolver.uri_of_shared_file(path=Path(uri))
+        )
 
 
 @dataclass(kw_only=True)

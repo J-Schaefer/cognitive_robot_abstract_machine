@@ -47,6 +47,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from semantic_digital_twin.adapters.package_resolver import RelocatedShareFileResolver
+from semantic_digital_twin.world_description.mesh_file_storage import MeshFileSources
 
 # %% table of the trials
 
@@ -181,6 +183,11 @@ class TrialReviewWindow(QMainWindow):
     """
 
     def __init__(self, database: Path):
+        """
+        Open the databases of the run and show its trials.
+
+        :param database: The database of the run to review.
+        """
         super().__init__()
         self.setWindowTitle(f"Trials of {database}")
         self.resize(1700, 950)
@@ -198,6 +205,8 @@ class TrialReviewWindow(QMainWindow):
         """
         The database of the world the run's trials started from.
         """
+        # Recorded mesh paths are absolute and go stale when a workspace is rebuilt.
+        MeshFileSources().use(source=RelocatedShareFileResolver())
         self.environment = self.environment_database.world(
             name=self.run.environment_name
         )

@@ -5,6 +5,7 @@ import pytest
 from semantic_digital_twin.adapters.package_resolver import (
     PackageUriResolver,
     PrefixPathPackageLocator,
+    RelocatedShareFileResolver,
     ROSPackageLocator,
 )
 from semantic_digital_twin.exceptions import PackageResolutionError
@@ -158,3 +159,19 @@ class TestROSPackageLocatorDefaultChain:
         resolved = PackageUriResolver().resolve(uri="package://some_package/model.urdf")
 
         assert resolved == expected_file
+
+
+# %% shared files that have moved
+
+
+def test_relocated_share_file_is_found_in_the_current_install(tmp_path, monkeypatch):
+    moved = tmp_path / "share" / "moved_package" / "meshes" / "base.stl"
+    moved.parent.mkdir(parents=True)
+    moved.touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    recorded = tmp_path / "moved_package" / "share" / "moved_package" / "meshes"
+    resolver = RelocatedShareFileResolver()
+
+    assert resolver.supports(uri=str(recorded / "base.stl"))
+    assert resolver.resolve(uri=str(recorded / "base.stl")) == str(moved)
+    assert not resolver.supports(uri=str(moved))
