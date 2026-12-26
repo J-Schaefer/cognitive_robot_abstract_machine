@@ -10,17 +10,23 @@ S=${1:-experiments/results/daisy_cable_recovery/pre_2_monitors}
 shift || true
 export CRAM_ORM_BUILD=never
 E="python -m experiments.daisy_cable_recovery"
-# The elbow moves about 0.6 rad in grasp#7, further than any of the faults lets it.
-FAULTY=(right_elbow_joint "grasp#7")
+# The cable guide of the real robot gets tangled around the wrist late in the demo, when
+# wrist_2 or wrist_3 turns. In these goals they turn at least 0.8 and 1.1 rad, further than
+# any fault lets them. The seeds complete the demo without a fault and a recovery.
+WRIST_2="--seeds 2 4 11 20 22 24 26 29 30 32 35 36 38 43 53"
+WRIST_3="--seeds 54 56 60 65 67 71 73 80 81 85 86 88 92 102 103"
 declare -A OPTIONS=(
     [normal]="--trials 200"
     [wide]="--trials 500 --task-variation wide"
-    [fault_hold]="--trials 30 --inject-fault hold ${FAULTY[*]}"
-    [fault_spring]="--trials 30 --inject-fault spring ${FAULTY[*]}"
-    [fault_limit]="--trials 30 --inject-fault limit ${FAULTY[*]}"
 )
+FAULTS=()
+for kind in hold spring limit; do
+    OPTIONS[${kind}_wrist_2]="$WRIST_2 --inject-fault $kind right_wrist_2_joint rehang#1"
+    OPTIONS[${kind}_wrist_3]="$WRIST_3 --inject-fault $kind right_wrist_3_joint rehang#0"
+    FAULTS+=("${kind}_wrist_2" "${kind}_wrist_3")
+done
 PARTS=("$@")
-[[ ${#PARTS[@]} -gt 0 ]] || PARTS=(normal wide fault_hold fault_spring fault_limit)
+[[ ${#PARTS[@]} -gt 0 ]] || PARTS=("${FAULTS[@]}" normal wide)
 mkdir -p "$S"
 git describe --always --dirty > "$S/commit.txt"
 for part in "${PARTS[@]}"; do

@@ -39,6 +39,7 @@ a `notes.md` with its settings, results and open questions.
 | `comparison.py` | comparing runs at their triggers |
 | `monitor_evaluation.py` | false alarms, missed failures, cause labels |
 | `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
+| `run_a3_forearm_buffer.sh` | A3, first part: the forearm buffer on its own |
 
 ## Running
 
@@ -54,6 +55,7 @@ $E trial --number 0 --seed 0 --directory /tmp/trial --recovery pan-turn    # one
 $E replan --output $S/a --trials 50 --workers 6 --recovery pan-turn        # many
 $E replan --output $S/b --seeds 3 25 44 --recovery pan-turn --early-release
 $E compare --reference $S/a --runs $S/b
+$E summarize --runs $S/a $S/b
 python -m experiments.trial_review $S/a/trials.sqlite                      # look at them
 ```
 
@@ -76,7 +78,7 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--contact-distance 0.001` | distance in metres that counts as near contact |
 | `--turn-before regrasp#2` | pan turn of the goal's arm before the goal, without a trigger |
 | `--early-release` | the first gripper opens right after the second one closed; the goals that follow allow replanning |
-| `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, by checking the other grip, opening the first gripper, retracing and turning |
+| `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, see *Releasing a hand* |
 | `--forearm-hanger-buffer 0.01` | buffer zone of both forearms to post and hanger; the grippers keep 2 mm |
 | `--log-triggers-only` | S0: every monitor records when it fires and stops nothing |
 | `--inject-fault KIND JOINT GOAL` | `hold`, `spring` or `limit` on a joint while the goal runs |
@@ -141,15 +143,14 @@ what the cable is attached to, and the joints at fault.
 | stalling clear of collisions | the same with no pair inside its buffer zone |
 | near contact | a pair is closer than the distance |
 | wrist singularity | over 1 s, wrist_1 and wrist_3 turn at least 0.10 rad each so that they cancel out, with wrist_2 within 0.1 rad of 0 or ±π |
-| oscillation | no progress for the timeout while a joint covers more than 0.05 rad in 1 s |
+| oscillation | no progress for the timeout while a joint covers more than 0.05 rad in 1 s and its net movement is less than half of that |
 | joints not following | over 1 s, a joint moves 0.05 rad more or less than commanded |
 
 The joint limits blocking a stalled goal come from Giskard's
 `find_blocked_position_limits`. The 0.1 rad of wrist_2 come from series 12.
 
-- **Oscillation** also records, per joint, the distance covered and the net movement over
-  the last second. A long path with little net movement is an oscillation; a long path
-  alone is normal motion. The net movement is only recorded so far, not required.
+- **Oscillation** needs a long path with little net movement of the same joint; a long path
+  alone is normal motion. Both are recorded per joint. The half is a first guess.
 - **Wrist singularity** only labels stalls and is left out of the false alarms, since many
   goals pass a singularity and are reached. Turns of 0.05, 0.10 and 0.15 rad are compared;
   0.10 is the one the diagnosis uses.
@@ -160,20 +161,37 @@ The joint limits blocking a stalled goal come from Giskard's
 Joints not following reads the command from the velocity in the world state. That is the
 command in simulation; on the real robot it has to be checked first (C2).
 
+### Releasing a hand (S6)
+
+Once a trigger fires while both hands hold the cable, the hand the cable is not attached to
+opens, the moving arm retraces its motion, and the regrasp ends early:
+
+| the cable is in | the demo goes on with |
+|---|---|
+| the second hand (right) | the rehang; the rest of the regrasp is skipped |
+| the first hand (left) | the regrasp again, at most three in all |
+
+The simulation attaches the cable to the second hand as soon as it closed, so only the
+first case happens there. The second one needs the grip confirmation of C2.
+
 ### Faults
 
 A fault is measured from where the joint is when its goal first starts, and is off while a
 recovery runs. `hold` stops the joint, `spring` stops it gradually within 0.3 rad (free on
 the way back), and `limit` puts its position limits 0.1 rad to either side.
 
+The cable guide of the real robot gets tangled around the wrist late in the demo, when wrist_2
+or wrist_3 turns. Pre-2 therefore holds back `right_wrist_2_joint` in `rehang#1` and
+`right_wrist_3_joint` in `rehang#0`, each in half of the 30 trials per kind.
+
 ### Cause labels
 
 `label-causes` repeats every stalled trial of a log-only run once per suspect: the buffer
 zone of each pair inside it, each joint at a limit or with a fault, and the wrist
 singularity if its monitor fired. The cause is removed on the tick the stall is seen, so
-the repetition is the same trial up to there. A cause is confirmed if
-- the goal is reached, or
-- the pair whose buffer zone was removed touches: avoidance did hold the arm, and rightly.
+the repetition is the same trial up to there. The true cause is the one whose removal
+reaches the goal. If none does, it is the buffer zone of a pair that touches without it:
+avoidance did hold the arm, and rightly.
 
 For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instead.
 

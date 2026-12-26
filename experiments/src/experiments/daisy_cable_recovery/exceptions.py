@@ -52,19 +52,9 @@ class NotAnArmGoal(DataclassException):
 
 
 @dataclass(kw_only=True)
-class HandoverNotComplete(DataclassException):
+class CableInNoHand(DataclassException):
     """
-    Raised when a hand is to let go of the cable while the other hand does not hold it.
-    """
-
-    releasing_arm: str
-    """
-    Name of the arm that was to let go.
-    """
-
-    holding_arm: str
-    """
-    Name of the arm that should hold the cable.
+    Raised when a hand let go of the cable and neither arm holds it.
     """
 
     cable_parent: str
@@ -73,13 +63,28 @@ class HandoverNotComplete(DataclassException):
     """
 
     def error_message(self) -> str:
-        return (
-            f"{self.releasing_arm} may not let go of the cable: {self.holding_arm} does "
-            f"not hold it, it is attached to {self.cable_parent}."
-        )
+        return f"No hand holds the cable, it is attached to {self.cable_parent}."
 
     def suggest_correction(self) -> str:
-        return "Release a hand only after the other one closed on the cable."
+        return "Release a hand only while the other one holds the cable."
+
+
+@dataclass(kw_only=True)
+class HandoverFailedRepeatedly(DataclassException):
+    """
+    Raised when the cable is still in the first hand after the regrasp was repeated.
+    """
+
+    handovers: int
+    """
+    How often the regrasp was performed.
+    """
+
+    def error_message(self) -> str:
+        return f"The first hand still holds the cable after {self.handovers} handovers."
+
+    def suggest_correction(self) -> str:
+        return "Check why the second gripper does not get hold of the cable."
 
 
 @dataclass(kw_only=True)

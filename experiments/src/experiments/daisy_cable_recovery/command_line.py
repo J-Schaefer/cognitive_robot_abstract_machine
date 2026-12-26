@@ -8,7 +8,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from pathlib import Path
 
-from experiments.daisy_cable_recovery.comparison import RunComparison
+from experiments.daisy_cable_recovery.comparison import OutcomeSummary, RunComparison
 from experiments.daisy_cable_recovery.exceptions import IncompatibleTrialOptions
 from experiments.daisy_cable_recovery.goals import DemoGoal
 from experiments.daisy_cable_recovery.monitor_evaluation import (
@@ -45,6 +45,12 @@ def run_from_command_line() -> None:
             _replan(arguments=arguments, trial_options=trial_options)
         case Command.COMPARE:
             _compare(arguments)
+        case Command.SUMMARIZE:
+            print(
+                OutcomeSummary(
+                    runs={run.name: _records(run) for run in arguments.runs}
+                ).describe()
+            )
         case Command.LABEL_CAUSES:
             labels = CauseLabels.from_records(records=_records(arguments.run))
             RecoveryRun(
@@ -264,7 +270,8 @@ def _trial_option_parser() -> ArgumentParser:
         dest="releases_on_trigger",
         action="store_true",
         help="also recover the goals of the regrasp with both hands on the cable, by "
-        "opening the first gripper, retreating and turning the shoulder pan",
+        "opening the hand without the cable, retracing, and going on with the rehang, or "
+        "with another regrasp if the first hand still holds the cable",
     )
     parser.add_argument(
         "--forearm-hanger-buffer",
@@ -350,6 +357,11 @@ def _parser() -> ArgumentParser:
     )
     compare.add_argument("--reference", type=Path, required=True)
     compare.add_argument("--runs", type=Path, nargs="+", required=True)
+
+    summarize = commands.add_parser(
+        Command.SUMMARIZE, help="count how the trials of runs ended"
+    )
+    summarize.add_argument("--runs", type=Path, nargs="+", required=True)
 
     label = commands.add_parser(
         Command.LABEL_CAUSES,

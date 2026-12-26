@@ -236,20 +236,6 @@ class SuspectedStallCause:
     The bodies whose buffer zone is suspected, ``None`` for another kind of cause.
     """
 
-    def is_confirmed_by(
-        self, *, repetition: RecoveryTrialRecord, stalled_goal: str
-    ) -> bool:
-        """
-        :param repetition: The trial repeated without this cause.
-        :param stalled_goal: The goal that stalled with it.
-        :return: Whether the goal made progress again: it was reached, or it moved on
-            until the two bodies touched.
-        """
-        # Both trials are the same up to the stall, so another goal is a later one.
-        return repetition.failing_goal != stalled_goal or self.bodies_touch_in(
-            repetition=repetition
-        )
-
     def bodies_touch_in(self, *, repetition: RecoveryTrialRecord) -> bool:
         """
         :param repetition: The trial repeated without this cause.
@@ -453,7 +439,7 @@ class CauseLabels:
             (record.seed, tuple(record.options)): record for record in repetitions
         }
         for stalled in self.stalled_trials:
-            true_causes = set()
+            reached, touched = set(), set()
             for cause in stalled.suspected_causes():
                 repetition = by_trial.get(
                     (stalled.record.seed, tuple(map(str, cause.options)))
@@ -465,11 +451,15 @@ class CauseLabels:
                 ):
                     invalid += 1
                     continue
-                if cause.is_confirmed_by(
-                    repetition=repetition, stalled_goal=stalled.record.failing_goal
-                ):
-                    true_causes.add(cause.kind)
-                touching += cause.bodies_touch_in(repetition=repetition)
+                # Both are the same up to the stall, so another goal is a later one.
+                if repetition.failing_goal != stalled.record.failing_goal:
+                    reached.add(cause.kind)
+                if cause.bodies_touch_in(repetition=repetition):
+                    touched.add(cause.kind)
+                    touching += 1
+            # A joint held back also drives the arm towards other bodies, so a contact
+            # explains the stall only if nothing else does.
+            true_causes = reached or touched
             if StallCause.WRIST_SINGULARITY in true_causes:
                 singular.append(stalled)
             diagnosed = stalled.diagnosed_causes

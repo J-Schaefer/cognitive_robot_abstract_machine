@@ -23,7 +23,10 @@ from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
 from coraplex.plans.plan_transformation import PlanRewriting, PlanTransformation
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
-from experiments.daisy_cable_recovery.exceptions import RunWithOtherOptions
+from experiments.daisy_cable_recovery.exceptions import (
+    HandoverFailedRepeatedly,
+    RunWithOtherOptions,
+)
 from experiments.daisy_cable_recovery.faults import (
     BufferZoneCause,
     CauseRemoval,
@@ -33,6 +36,8 @@ from experiments.daisy_cable_recovery.faults import (
 )
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_recovery.interventions import (
+    AfterRelease,
+    ReleaseDecision,
     EarlyShoulderPanTurn,
     ReleaseAfterHandover,
     ReleasingReplanning,
@@ -114,6 +119,11 @@ class Command(StrEnum):
     COMPARE = "compare"
     """
     Compare the triggers, joint positions and outcomes of runs of the same seeds.
+    """
+
+    SUMMARIZE = "summarize"
+    """
+    Count how the trials of runs ended.
     """
 
     LABEL_CAUSES = "label-causes"
@@ -291,6 +301,25 @@ class TrialSettings:
 
 
 @dataclass(kw_only=True)
+class StageExecutor(KinematicallySimulatedPlanExecutor):
+    """
+    Performs a stage of the demo, which :attr:`decision` may end early.
+    """
+
+    decision: ReleaseDecision
+    """
+    Written once a release ends the regrasp.
+    """
+
+    def _is_over(self) -> bool:
+        """
+        Differs from :meth:`SimulatedPlanExecutor._is_over` in also ending once a release
+        decided how the demo goes on.
+        """
+        return self.decision.after_release is not None or super()._is_over()
+
+
+@dataclass(kw_only=True)
 class RecoveryTrialFiles(TrialFiles):
     """
     The files a trial of this experiment writes.
@@ -339,6 +368,11 @@ class RecoveryTrial:
     ticks_per_sample: int = 5
     """
     How many ticks apart the trial records the world for review.
+    """
+
+    largest_handovers: int = 3
+    """
+    How often the regrasp is performed at most while the first hand keeps the cable.
     """
 
     def run(self) -> None:
@@ -391,8 +425,10 @@ class RecoveryTrial:
         controller_changes = self._controller_changes(
             world=world, trigger_recorder=trigger_recorder
         )
+        decision = ReleaseDecision()
+        handovers = 0
         transformations = self._plan_transformations(
-            goal_tracker=goal_tracker, workcell=workcell
+            goal_tracker=goal_tracker, workcell=workcell, decision=decision
         )
         with ExitStack() as stack:
             # Pushed, so the record also learns of the error a stage failed with.
@@ -405,10 +441,14 @@ class RecoveryTrial:
                     nominal_layout=demo.CableWorkcellLayout(),
                 )
             )
-            for stage in demo.CableDemoStage:
+            stages = list(demo.CableDemoStage)
+            while stages:
+                stage = stages.pop(0)
+                decision.after_release = None
                 goal_tracker.begin_stage(stage)
                 trial_recorder.begin_plan(name=str(stage))
-                executor = KinematicallySimulatedPlanExecutor(
+                executor = StageExecutor(
+                    decision=decision,
                     context=StatechartContext.with_extensions(
                         world=world,
                         extensions=[
@@ -434,6 +474,11 @@ class RecoveryTrial:
                 executor.compile(statechart=statechart)
                 self._check_goals_exist(stage=stage, goal_tracker=goal_tracker)
                 executor.execute()
+                if decision.after_release is AfterRelease.REPEAT_REGRASP:
+                    handovers += 1
+                    if handovers == self.largest_handovers:
+                        raise HandoverFailedRepeatedly(handovers=handovers)
+                    stages.insert(0, stage)
 
     def _set_forearm_buffer(
         self, *, world: World, demo: ModuleType, workcell: CableWorkcell
@@ -487,7 +532,11 @@ class RecoveryTrial:
                 goal_tracker.check_has_goal(goal=goal)
 
     def _plan_transformations(
-        self, *, goal_tracker: DemoGoalTracker, workcell: CableWorkcell
+        self,
+        *,
+        goal_tracker: DemoGoalTracker,
+        workcell: CableWorkcell,
+        decision: ReleaseDecision,
     ) -> list[PlanTransformation]:
         """
         :return: What rewrites the plans of the demo as the settings ask for; the turn
@@ -547,9 +596,8 @@ class RecoveryTrial:
                     parameters=parameters,
                     replanning_log=replanning_log,
                     triggers=[Stalling(), NearContact()],
-                    retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
-                    recovery=ShoulderPanTurnRecovery(avoids_collisions=False),
                     cable=workcell.cable,
+                    decision=decision,
                 )
             )
         return transformations

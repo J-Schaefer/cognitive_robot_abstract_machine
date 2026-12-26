@@ -138,9 +138,9 @@ class WristSingularity(ArmWindowMonitor):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class JointsTravelling(ArmWindowMonitor):
+class JointsOscillating(ArmWindowMonitor):
     """
-    Detects a joint covering a distance, wherever that leaves it.
+    Detects a joint covering a distance that hardly gets it anywhere.
     """
 
     smallest_distance: float = 0.05
@@ -148,8 +148,20 @@ class JointsTravelling(ArmWindowMonitor):
     Distance in radians a joint has to cover over the window, there and back added up.
     """
 
+    largest_net_share: float = 0.5
+    """
+    Net movement of the joint as a share of the distance it covered, below which it
+    oscillates rather than moves on.
+    """
+
     def is_detected(self) -> bool:
-        return bool(np.max(self.covered_distances) > self.smallest_distance)
+        covered = self.covered_distances
+        return bool(
+            np.any(
+                (covered > self.smallest_distance)
+                & (self.net_movements < self.largest_net_share * covered)
+            )
+        )
 
     @property
     def covered_distances(self) -> np.ndarray:
@@ -204,8 +216,8 @@ class JointsNotFollowing(ArmWindowMonitor):
 @dataclass(eq=False, repr=False, kw_only=True)
 class Oscillating(GiskardTickedNode, EndedByOwner, CompositeNode):
     """
-    Observes True while :attr:`stalled` and :attr:`travelling` both do: the joints move
-    and the goal does not come closer.
+    Observes True while :attr:`stalled` and :attr:`oscillating_joints` both do: a joint
+    moves back and forth and the goal does not come closer.
     """
 
     stalled: Stalled
@@ -213,7 +225,7 @@ class Oscillating(GiskardTickedNode, EndedByOwner, CompositeNode):
     The monitor of the goal's progress, judging it by the error of the goal alone.
     """
 
-    travelling: JointsTravelling
+    oscillating_joints: JointsOscillating
     """
     The monitor of the arm's joints.
     """
@@ -224,7 +236,7 @@ class Oscillating(GiskardTickedNode, EndedByOwner, CompositeNode):
         as children.
         """
         self._add_child_to_statechart(node=self.stalled)
-        self._add_child_to_statechart(node=self.travelling)
+        self._add_child_to_statechart(node=self.oscillating_joints)
 
     def build_artifacts(self) -> NodeArtifacts:
         """
@@ -233,7 +245,7 @@ class Oscillating(GiskardTickedNode, EndedByOwner, CompositeNode):
         """
         return NodeArtifacts(
             observation=sm.logic_and(
-                self.stalled.observes_true, self.travelling.observes_true
+                self.stalled.observes_true, self.oscillating_joints.observes_true
             )
         )
 
@@ -268,7 +280,7 @@ class NearWristSingularity(ReplanningTrigger):
 @dataclass(kw_only=True)
 class Oscillation(ReplanningTrigger):
     """
-    The arm moves without approaching its goal, see :class:`Oscillating`.
+    The arm moves back and forth without approaching its goal, see :class:`Oscillating`.
     """
 
     def monitor(
@@ -280,8 +292,8 @@ class Oscillation(ReplanningTrigger):
                 replanned=replanned,
                 parameters=replace(parameters, stall_watched_joints=None),
             ),
-            travelling=JointsTravelling(
-                name="joints travelling",
+            oscillating_joints=JointsOscillating(
+                name="joints oscillating",
                 connections=replanned.arm.active_connections,
             ),
         )

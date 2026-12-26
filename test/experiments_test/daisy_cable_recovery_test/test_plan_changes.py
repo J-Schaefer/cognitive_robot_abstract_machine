@@ -14,14 +14,19 @@ from coraplex.robot_plans.actions.core.cable_actions import CableRegraspAction
 from coraplex.robot_plans.actions.core.robot_body import SetGripperAction
 from cramph.composites import Sequence
 from cramph.context import StatechartContext
+from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
+from cramph.node import StatechartNode
 from cramph.statechart import Statechart
-from experiments.daisy_cable_recovery.exceptions import HandoverNotComplete
+from experiments.daisy_cable_recovery.exceptions import CableInNoHand
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_recovery.interventions import (
-    CableHandoverCheck,
+    AfterRelease,
+    CableInHand,
     EarlyShoulderPanTurn,
+    EndRegraspAfterRelease,
     ReleaseAfterHandover,
+    ReleaseDecision,
     ReleasingReplanning,
 )
 from experiments.daisy_cable_recovery.monitors import ObservedGoal, TriggerObservation
@@ -29,14 +34,12 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplanningLog,
     ReplanningParameters,
 )
-from experiments.daisy_cable_replanning.replanning_strategies import (
-    NearContact,
-    RetractTarget,
-    ShoulderPanTurnRecovery,
-)
+from experiments.daisy_cable_replanning.replanning_strategies import NearContact
 from experiments.daisy_cable_replanning.shoulder_pan_turn import ShoulderPanTurnPath
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.daisy import DAiSy
+from semantic_digital_twin.robots.robot_parts import Arm
 
 from .conftest import DaisyWorkcell
 
@@ -75,11 +78,7 @@ def _regrasp(
         transformations.
     """
     world = workcell.world
-    with world.modify_world():
-        world.move_branch(
-            branch_root=workcell.cable.root,
-            new_parent=workcell.robot.left_arm.end_effector.tool_frame,
-        )
+    _attach_cable(workcell, workcell.robot.left_arm)
     executor = KinematicallySimulatedPlanExecutor(
         context=StatechartContext.with_extensions(
             world=world,
@@ -98,14 +97,37 @@ def _regrasp(
     return action
 
 
-def _numbered_goal_types(action: CableRegraspAction) -> list[str]:
+def _attach_cable(workcell: DaisyWorkcell, arm: Arm) -> None:
     """
-    :return: The names of the numbered goals of the regrasp.
+    Attach the cable to the tool frame of the arm.
     """
-    return [
-        node.name
-        for node in DemoGoalTracker.numbered_goals(statechart=action.statechart)
-    ]
+    with workcell.world.modify_world():
+        workcell.world.move_branch(
+            branch_root=workcell.cable.root, new_parent=arm.end_effector.tool_frame
+        )
+
+
+def _end_of_regrasp(
+    workcell: DaisyWorkcell, decision: ReleaseDecision
+) -> EndRegraspAfterRelease:
+    """
+    :return: The node ending a regrasp from the left to the right hand.
+    """
+    return EndRegraspAfterRelease(
+        name="end the regrasp",
+        cable=workcell.cable,
+        first_arm=workcell.robot.left_arm,
+        second_arm=workcell.robot.right_arm,
+        decision=decision,
+    )
+
+
+def _started(workcell: DaisyWorkcell, node: StatechartNode) -> None:
+    """
+    Start the node in a statechart of its own.
+    """
+    Statechart(context=StatechartContext(world=workcell.world)).add_node(node=node)
+    node.on_start()
 
 
 # %% numbering
@@ -180,55 +202,76 @@ def test_release_on_trigger_recovers_only_the_goals_with_both_hands_on_the_cable
     daisy_workcell: DaisyWorkcell, replanning_log: ReplanningLog
 ):
     """
-    Goals 5 to 10 are recovered by checking the handover, opening the left hand,
-    retreating and turning.
+    Goals 5 to 10 are recovered.
     """
-    parameters = ReplanningParameters()
     action = _regrasp(
         daisy_workcell,
         [
             ReleasingReplanning(
-                parameters=parameters,
+                parameters=ReplanningParameters(),
                 replanning_log=replanning_log,
                 triggers=[NearContact()],
-                retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
-                recovery=ShoulderPanTurnRecovery(avoids_collisions=False),
                 cable=daisy_workcell.cable,
+                decision=ReleaseDecision(),
             )
         ],
     )
     goals = DemoGoalTracker.numbered_goals(statechart=action.statechart)
-    recovered = [
+
+    assert [
         index for index, goal in enumerate(goals) if type(goal) is HandledOnFailure
-    ]
-    check, release, *retreat_and_recovery = goals[
-        5
-    ].failure_handling_strategy.transformation.steps
-
-    assert recovered == [5, 6, 7, 8, 9, 10]
-    assert check.releasing_arm is daisy_workcell.robot.left_arm
-    assert check.holding_arm is daisy_workcell.robot.right_arm
-    assert (
-        release.gripper_configuration.end_effector is check.releasing_arm.end_effector
-    )
-    assert len(retreat_and_recovery) == 2
+    ] == [5, 6, 7, 8, 9, 10]
 
 
-def test_a_hand_is_not_released_while_the_other_one_does_not_hold_the_cable(
+@pytest.mark.parametrize(
+    "holds_in_second_hand, after_release",
+    [(True, AfterRelease.REHANG), (False, AfterRelease.REPEAT_REGRASP)],
+)
+def test_the_demo_goes_on_by_which_hand_holds_the_cable(
     daisy_workcell: DaisyWorkcell,
+    holds_in_second_hand: bool,
+    after_release: AfterRelease,
 ):
     """
-    A cable still on its hanger is held by no hand, so none is released.
+    The second hand hangs the cable back; the first one hands it over again.
     """
-    check = CableHandoverCheck(
-        name="other hand holds the cable",
-        cable=daisy_workcell.cable,
-        releasing_arm=daisy_workcell.robot.left_arm,
-        holding_arm=daisy_workcell.robot.right_arm,
-    )
-    Statechart(context=StatechartContext(world=daisy_workcell.world)).add_node(
-        node=check
-    )
+    arms = (daisy_workcell.robot.left_arm, daisy_workcell.robot.right_arm)
+    _attach_cable(daisy_workcell, arms[holds_in_second_hand])
+    decision = ReleaseDecision()
 
-    with pytest.raises(HandoverNotComplete):
-        check.on_start()
+    _started(daisy_workcell, _end_of_regrasp(daisy_workcell, decision))
+
+    assert decision.after_release is after_release
+
+
+def test_a_cable_in_no_hand_is_reported(daisy_workcell: DaisyWorkcell):
+    """
+    A cable still on its hanger was let go of by both hands.
+    """
+    with pytest.raises(CableInNoHand):
+        _started(daisy_workcell, _end_of_regrasp(daisy_workcell, ReleaseDecision()))
+
+
+@pytest.mark.parametrize(
+    "gripper_state, observation",
+    [
+        (GripperState.CLOSE, ObservationStateValue.TRUE),
+        (GripperState.OPEN, ObservationStateValue.FALSE),
+    ],
+)
+def test_only_a_closed_hand_holds_the_cable_attached_to_it(
+    daisy_workcell: DaisyWorkcell,
+    gripper_state: GripperState,
+    observation: ObservationStateValue,
+):
+    """
+    An open hand holds nothing, even with the cable attached to it.
+    """
+    arm = daisy_workcell.robot.right_arm
+    _attach_cable(daisy_workcell, arm)
+    arm.end_effector.get_joint_state_by_type(state_type=gripper_state).apply_to(
+        world=daisy_workcell.world
+    )
+    node = CableInHand(name="in hand", cable=daisy_workcell.cable, arm=arm)
+
+    assert node.on_tick() == observation

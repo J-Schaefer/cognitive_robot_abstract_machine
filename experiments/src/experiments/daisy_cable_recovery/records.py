@@ -672,12 +672,12 @@ class TriggerRecorder(TickingExecutorExtension):
                 else []
             ),
             covered_distances=(
-                monitor.travelling.covered_distances.tolist()
+                monitor.oscillating_joints.covered_distances.tolist()
                 if isinstance(monitor, Oscillating)
                 else []
             ),
             net_movements=(
-                monitor.travelling.net_movements.tolist()
+                monitor.oscillating_joints.net_movements.tolist()
                 if isinstance(monitor, Oscillating)
                 else []
             ),

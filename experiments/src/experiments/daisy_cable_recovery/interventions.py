@@ -6,31 +6,44 @@ hand, each in a way none of the parts of the replanning experiments does.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from math import pi
 
 import numpy as np
 from coraplex.plans.context_extensions import RobotAccess
-from coraplex.plans.plan_transformation import ConfigurationTransformation
+from coraplex.plans.plan_transformation import (
+    ConfigurationTransformation,
+    RecoveryByInsertion,
+)
 from coraplex.robot_plans.actions.core.cable_actions import CableRegraspAction
 from coraplex.robot_plans.actions.core.robot_body import SetGripperAction
-from cramph.composites import Sequence
+from cramph.composites import Parallel, Sequence, StoppedWhenTrue, TryInOrder
+from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
-from cramph.node import NodeArtifacts, StatechartNode, SucceedsOnObservingTrue
+from cramph.node import (
+    FailsOnObservingFalse,
+    NodeArtifacts,
+    SucceedsOnObservingTrue,
+)
 from experiments.daisy_cable_recovery.exceptions import (
-    HandoverNotComplete,
+    CableInNoHand,
     NotAnArmGoal,
 )
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_replanning.replanning import (
     MovingArm,
+    PathSinceMotionStart,
+    RecoveryBeforeStuckMotion,
     ReplannedGoal,
     ReplanningLog,
     ReplanningParameters,
     ReplanningTransformation,
+    RetractAlongRememberedPath,
 )
 from experiments.daisy_cable_replanning.replanning_strategies import (
     ComposedReplanning,
     Recovery,
+    ReplanningTrigger,
     ShoulderPanTurnRecovery,
 )
 from experiments.daisy_cable_replanning.straight_joint_paths import StraightJointPath
@@ -125,10 +138,38 @@ class ReleaseAfterHandover(ConfigurationTransformation[CableRegraspAction]):
         plan_node.releases_after_handover = True
 
 
-@dataclass(eq=False, repr=False, kw_only=True)
-class CableHandoverCheck(MotionStatechartNode, SucceedsOnObservingTrue):
+class AfterRelease(StrEnum):
     """
-    Refuses to go on unless :attr:`holding_arm` holds the cable.
+    How the demo goes on once a hand let go of the cable in the regrasp.
+    """
+
+    REHANG = "rehang"
+    """
+    The second hand holds the cable, so the rest of the regrasp is skipped.
+    """
+
+    REPEAT_REGRASP = "repeat the regrasp"
+    """
+    The first hand still holds the cable, so it is handed over again.
+    """
+
+
+@dataclass(kw_only=True)
+class ReleaseDecision:
+    """
+    Tells whoever performs the stages that a release ended the regrasp early.
+    """
+
+    after_release: AfterRelease | None = None
+    """
+    How the demo goes on, ``None`` while nothing ended the stage early.
+    """
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class CableInHand(MotionStatechartNode, SucceedsOnObservingTrue, FailsOnObservingFalse):
+    """
+    Succeeds if :attr:`arm` holds the cable when it starts, and fails otherwise.
     """
 
     cable: Cable
@@ -136,47 +177,83 @@ class CableHandoverCheck(MotionStatechartNode, SucceedsOnObservingTrue):
     The cable that is handed over.
     """
 
-    releasing_arm: Arm
+    arm: Arm
     """
-    The arm about to let go of the cable.
+    The arm that may hold the cable.
     """
 
-    holding_arm: Arm
+    def on_tick(self) -> ObservationStateValue:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.on_tick` in observing whether the
+        cable is attached to the arm and its gripper is closed.
+        """
+        end_effector = self.arm.end_effector
+        parent = self.cable.root.parent_kinematic_structure_entity
+        if parent is end_effector.tool_frame and StraightJointPath.is_closed(
+            end_effector=end_effector
+        ):
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class EndRegraspAfterRelease(MotionStatechartNode, SucceedsOnObservingTrue):
     """
-    The arm that has to hold the cable by then.
+    Decides how the demo goes on from which hand holds the cable, which ends the stage.
+    """
+
+    cable: Cable
+    """
+    The cable that is handed over.
+    """
+
+    first_arm: Arm
+    """
+    The arm that held the cable before the handover.
+    """
+
+    second_arm: Arm
+    """
+    The arm the cable is handed over to.
+    """
+
+    decision: ReleaseDecision
+    """
+    Where the decision is written.
     """
 
     def build_artifacts(self) -> NodeArtifacts:
         """
         Differs from :meth:`~cramph.node.StatechartNode.build_artifacts` in observing
-        True, since the check is made when the node starts.
+        True, since the node decides when it starts.
         """
         return NodeArtifacts(observation=Scalar.const_true())
 
     def on_start(self) -> None:
         """
-        :raises HandoverNotComplete: If the cable is not attached to the holding arm or
-            its gripper is open.
+        :raises CableInNoHand: If the cable is attached to neither arm.
         """
         parent = self.cable.root.parent_kinematic_structure_entity
-        end_effector = self.holding_arm.end_effector
-        if parent is end_effector.tool_frame and StraightJointPath.is_closed(
-            end_effector=end_effector
-        ):
-            return
-        raise HandoverNotComplete(
-            releasing_arm=self.releasing_arm.name.name,
-            holding_arm=self.holding_arm.name.name,
-            cable_parent=parent.name.name,
-        )
+        if parent is self.second_arm.end_effector.tool_frame:
+            self.decision.after_release = AfterRelease.REHANG
+        elif parent is self.first_arm.end_effector.tool_frame:
+            self.decision.after_release = AfterRelease.REPEAT_REGRASP
+        else:
+            raise CableInNoHand(cable_parent=parent.name.name)
 
 
 @dataclass(kw_only=True)
-class ReleasingReplanning(ComposedReplanning):
+class ReleasingReplanning(ReplanningTransformation):
     """
-    Recovers the goals of the regrasp in which both hands hold the cable: once a trigger
-    fires, the hand that held the cable first lets go, and the retreat and the recovery
-    follow.
+    Recovers the goals of the regrasp in which both hands hold the cable.
+
+    Once a trigger fires, the hand the cable is not attached to lets go, the moving arm
+    retraces its motion, and the stage ends, see :class:`AfterRelease`.
+    """
+
+    triggers: list[ReplanningTrigger]
+    """
+    The situations in which a goal gives way.
     """
 
     cable: Cable
@@ -184,10 +261,15 @@ class ReleasingReplanning(ComposedReplanning):
     The cable both hands hold.
     """
 
+    decision: ReleaseDecision
+    """
+    Where it is written how the demo goes on.
+    """
+
     def is_applicable(self, *, plan_node: CartesianPose) -> bool:
         """
-        Differs from :meth:`ComposedReplanning.is_applicable` in taking exactly the
-        goals of the regrasp that do not allow replanning.
+        Differs from :meth:`ReplanningTransformation.is_applicable` in taking exactly
+        the goals of the regrasp that do not allow replanning.
         """
         return (
             isinstance(plan_node.parent_node, CableRegraspAction)
@@ -197,31 +279,77 @@ class ReleasingReplanning(ComposedReplanning):
 
     @called_positionally
     def replacement_for(self, replanned: ReplannedGoal) -> HandledOnFailure:
-        """
-        Differs from :meth:`ComposedReplanning.replacement_for` in checking the handover
-        and releasing the first hand before the retreat.
-        """
-        handled = super().replacement_for(replanned)
         # The plan is rewritten before the regrasp runs, so the first hand holds it.
         first_hand = self.cable.root.parent_kinematic_structure_entity
-        releasing_arm = MovingArm.arm_with_tool_frame(replanned.robot, first_hand)
-        (holding_arm,) = [
-            arm for arm in replanned.robot.all_arms if arm is not releasing_arm
+        first_arm = MovingArm.arm_with_tool_frame(replanned.robot, first_hand)
+        (second_arm,) = [
+            arm for arm in replanned.robot.all_arms if arm is not first_arm
         ]
-        handled.failure_handling_strategy.transformation.steps[:0] = [
-            CableHandoverCheck(
-                name="other hand holds the cable",
+        path = PathSinceMotionStart(
+            name="path since motion start",
+            connections=replanned.arm.active_connections,
+            waypoint_spacing=0.0,
+        )
+        monitored_goal = Parallel(
+            name=f"{replanned.goal.name} remembering its path",
+            nodes=[replanned.goal, path],
+            minimum_success=1,
+        )
+        for trigger in self.triggers:
+            monitored_goal = StoppedWhenTrue(
+                monitor=trigger.monitor(
+                    replanned=replanned, parameters=self.parameters
+                ),
+                monitored_node=monitored_goal,
+            )
+        steps = [
+            TryInOrder(
+                name="release the hand without the cable",
+                nodes=[
+                    self._release(holding_arm=second_arm, releasing_arm=first_arm),
+                    self._release(holding_arm=first_arm, releasing_arm=second_arm),
+                ],
+            ),
+            replanned.without_collision_avoidance(
+                RetractAlongRememberedPath(name="retrace the motion", monitor=path)
+            ),
+            EndRegraspAfterRelease(
+                name="end the regrasp",
                 cable=self.cable,
-                releasing_arm=releasing_arm,
-                holding_arm=holding_arm,
-            ),
-            SetGripperAction(
-                gripper_configuration=releasing_arm.end_effector.default_configuration(
-                    state_type=GripperState.OPEN
-                )
+                first_arm=first_arm,
+                second_arm=second_arm,
+                decision=self.decision,
             ),
         ]
-        return handled
+        return HandledOnFailure(
+            name=replanned.goal.name,
+            handled_node=monitored_goal,
+            failure_handling_strategy=RecoveryByInsertion(
+                maximum_attempts=1,
+                transformation=RecoveryBeforeStuckMotion(steps=steps),
+            ),
+        )
+
+    def _release(self, *, holding_arm: Arm, releasing_arm: Arm) -> Sequence:
+        """
+        :return: Opening the gripper of the releasing arm if the other one holds the
+            cable.
+        """
+        return Sequence(
+            name=f"{releasing_arm.name.name} lets go",
+            nodes=[
+                CableInHand(
+                    name=f"{holding_arm.name.name} holds the cable",
+                    cable=self.cable,
+                    arm=holding_arm,
+                ),
+                SetGripperAction(
+                    gripper_configuration=releasing_arm.end_effector.default_configuration(
+                        state_type=GripperState.OPEN
+                    )
+                ),
+            ],
+        )
 
 
 # %% recovering one goal only

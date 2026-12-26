@@ -276,3 +276,45 @@ class RunComparison:
             for trial in self.trials
             if not trial.is_repeated(tolerance=self.tolerance)
         ]
+
+
+@dataclass(kw_only=True)
+class OutcomeSummary:
+    """
+    How the trials of several runs ended.
+    """
+
+    runs: dict[str, list[RecoveryTrialRecord]]
+    """
+    The records of every run by its name.
+    """
+
+    def describe(self) -> str:
+        """
+        :return: A Markdown table with one row per outcome and goal, the most frequent
+            one first, and one column per run.
+        """
+        counts = {
+            name: Counter(self._ending(record=record) for record in records)
+            for name, records in self.runs.items()
+        }
+        total = sum(counts.values(), Counter())
+        lines = [
+            f"| ended with | {' | '.join(self.runs)} |",
+            "|---" * (len(self.runs) + 1) + "|",
+            f"| trials | {' | '.join(str(len(r)) for r in self.runs.values())} |",
+        ]
+        lines += [
+            f"| {ending} | {' | '.join(str(count[ending]) for count in counts.values())} |"
+            for ending, _ in total.most_common()
+        ]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _ending(*, record: RecoveryTrialRecord) -> str:
+        """
+        :return: The outcome of the trial and the goal it ended in.
+        """
+        if record.failing_goal is None:
+            return str(record.outcome)
+        return f"{record.outcome}, `{record.failing_goal}`"

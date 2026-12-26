@@ -5,6 +5,7 @@ between them.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from coraplex.robot_plans.actions.core.cable_actions import CableRegraspAction
@@ -77,9 +78,9 @@ class DemoGoalTracker(ActiveMotionTracker):
     The numbered goals of the running stage, in the order of their numbers.
     """
 
-    _attempts: dict[StatechartNode, int] = field(default_factory=dict, init=False)
+    _attempts: Counter[DemoGoal] = field(default_factory=Counter, init=False)
     """
-    How often each goal of the running stage was started.
+    How often each goal was started, also counting earlier runs of a repeated stage.
     """
 
     @property
@@ -115,7 +116,6 @@ class DemoGoalTracker(ActiveMotionTracker):
         Number the goals of the stage about to run.
         """
         self._goals = self.numbered_goals(statechart=executor.statechart)
-        self._attempts = {}
 
     def after_recompile(self, *, executor: StatechartExecutor) -> None:
         """
@@ -136,14 +136,14 @@ class DemoGoalTracker(ActiveMotionTracker):
         for index, node in enumerate(self._goals):
             if node not in running or node in self._running_motions:
                 continue
-            self._attempts[node] = self._attempts.get(node, 0) + 1
-            self.attempt = self._attempts[node]
             self.active_motion = MotionLabel(
                 stage=self.stage,
                 index=index,
                 action=type(node.parent_node).__name__,
                 motion=node.name,
             )
+            self._attempts[self.active_goal] += 1
+            self.attempt = self._attempts[self.active_goal]
         self._running_motions = running
 
     def check_has_goal(self, *, goal: DemoGoal) -> None:

@@ -15,7 +15,7 @@ from cramph.statechart import Statechart
 from experiments.daisy_cable_recovery.monitors import (
     ArmWindowMonitor,
     JointsNotFollowing,
-    JointsTravelling,
+    JointsOscillating,
     Oscillating,
     WristSingularity,
 )
@@ -105,23 +105,24 @@ def test_wrist_singularity_needs_cancelling_turns_about_parallel_axes(
 # %% movement of the joints
 
 
-def test_a_joint_turning_back_and_forth_travels(parked_daisy_world: World):
+def test_a_joint_turning_back_and_forth_oscillates(parked_daisy_world: World):
     """
-    A joint that chatters in place covers a distance, one that rests does not.
+    A joint that chatters in place oscillates, one that rests or moves on does not.
     """
-    moving, resting = (
+    chattering, resting, moving_on = (
         _observation_after(
             world=parked_daisy_world,
-            monitor_type=JointsTravelling,
+            monitor_type=JointsOscillating,
             start=[1.0, -1.0, -1.9, -1.8, 1.5, 0.4],
             velocities=[velocity, 0, 0, 0, 0, 0],
-            turns_back=True,
+            turns_back=turns_back,
         )
-        for velocity in (0.1, 0.0)
+        for velocity, turns_back in ((0.1, True), (0.0, True), (0.1, False))
     )
 
-    assert moving == ObservationStateValue.TRUE
+    assert chattering == ObservationStateValue.TRUE
     assert resting == ObservationStateValue.FALSE
+    assert moving_on == ObservationStateValue.FALSE
 
 
 @pytest.mark.parametrize(
@@ -150,7 +151,7 @@ def test_net_movement_tells_oscillating_from_moving_on():
     """
     Both joints cover 0.4 rad, but only the second one gets anywhere.
     """
-    monitor = JointsTravelling(name="travelling", connections=[])
+    monitor = JointsOscillating(name="oscillating", connections=[])
     monitor._positions.extend(
         np.array(positions) for positions in ([0.0, 0.0], [0.2, 0.2], [0.0, 0.4])
     )
@@ -163,7 +164,7 @@ def test_net_movement_tells_oscillating_from_moving_on():
 
 
 @pytest.mark.parametrize(
-    "node_type", [WristSingularity, JointsTravelling, JointsNotFollowing, Oscillating]
+    "node_type", [WristSingularity, JointsOscillating, JointsNotFollowing, Oscillating]
 )
 def test_monitors_are_ticked_by_giskard(node_type: type) -> None:
     """

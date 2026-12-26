@@ -136,39 +136,46 @@ def test_a_stall_is_repeated_without_the_buffer_zone_of_its_close_pair():
 
 
 @pytest.mark.parametrize(
-    "outcome, failing_goal, distance_at_end, is_confirmed",
+    "without_buffer, without_fault, true_cause",
     [
-        (TrialOutcome.COMPLETED, None, 0.004, True),
-        (TrialOutcome.STALLED, "rehang#1", 0.004, True),
-        (TrialOutcome.STALLED, "regrasp#2", 0.004, False),
-        (TrialOutcome.COLLISION_VIOLATION, "regrasp#2", -0.0001, True),
-        (TrialOutcome.COLLISION_VIOLATION, "regrasp#2", 0.004, False),
+        (TrialOutcome.COMPLETED, TrialOutcome.STALLED, "collision avoidance"),
+        (TrialOutcome.COLLISION_VIOLATION, TrialOutcome.STALLED, "collision avoidance"),
+        (TrialOutcome.COLLISION_VIOLATION, TrialOutcome.COMPLETED, "joint restriction"),
+        (TrialOutcome.STALLED, TrialOutcome.STALLED, "none"),
     ],
 )
-def test_a_cause_is_confirmed_if_the_goal_goes_on_without_it(
-    outcome: TrialOutcome,
-    failing_goal: str | None,
-    distance_at_end: float,
-    is_confirmed: bool,
+def test_a_contact_explains_a_stall_only_if_no_removal_reaches_the_goal(
+    without_buffer: TrialOutcome, without_fault: TrialOutcome, true_cause: str
 ):
     """
-    The goal went on if it was reached or if it moved the pair into contact.
+    The true cause is the one whose removal reaches the goal, or else the buffer zone of
+    the pair that touches without it.
     """
-    (stalled,) = StalledTrial.from_records(records=[_trial_stalled_by_a_pair()])
-    (cause,) = stalled.suspected_causes()
-    repetition = recorded_trial(
-        triggers=stalled.record.triggers,
-        outcome=outcome,
-        failing_goal=failing_goal,
-        close_pairs_at_end=[_pair(distance_at_end)],
+    trial = replace(
+        _trial_stalled_by_a_pair(),
+        injected_fault=InjectedFault(
+            kind=FaultKind.HOLD, joint="wrist", goal="regrasp#2"
+        ),
     )
-
-    assert (
-        cause.is_confirmed_by(
-            repetition=repetition, stalled_goal=stalled.record.failing_goal
+    labels = CauseLabels.from_records(records=[trial])
+    repetitions = [
+        recorded_trial(
+            triggers=trial.triggers,
+            outcome=outcome,
+            failing_goal=(
+                None if outcome is TrialOutcome.COMPLETED else trial.failing_goal
+            ),
+            options=planned.options,
+            close_pairs_at_end=[_pair(-0.0001)],
         )
-        == is_confirmed
-    )
+        for planned, outcome in zip(
+            labels.planned_trials(), (without_buffer, without_fault), strict=True
+        )
+    ]
+
+    description = labels.describe(repetitions=repetitions, tolerance=0.0)
+
+    assert f"| collision avoidance | {true_cause} | 1 |" in description
 
 
 @pytest.mark.parametrize("smallest_turn, is_diagnosed", [(0.05, False), (0.1, True)])
