@@ -27,6 +27,7 @@ from experiments.daisy_cable_recovery.trials import (
     TrialSettings,
 )
 from experiments.daisy_cable_replanning.trials import TaskVariation
+from semantic_digital_twin.robots.daisy import DAiSy
 
 # %% command line
 
@@ -183,6 +184,7 @@ def trial_settings(options: list[str]) -> TrialSettings:
         releases_after_handover=arguments.releases_after_handover,
         releases_on_trigger=arguments.releases_on_trigger,
         forearm_hanger_buffer=arguments.forearm_hanger_buffer,
+        forearm_gripper_buffer=arguments.forearm_gripper_buffer,
         logs_triggers_only=arguments.logs_triggers_only,
         fault=_fault(arguments),
         removed_cause=arguments.removed_cause,
@@ -316,6 +318,12 @@ def _trial_option_parser() -> ArgumentParser:
         "--forearm-hanger-buffer",
         type=float,
         help="buffer zone in metres of the forearms to the post and the hanger",
+    )
+    parser.add_argument(
+        "--forearm-gripper-buffer",
+        type=float,
+        help="buffer zone in metres of each forearm to the gripper of the same arm "
+        f"(default: {DAiSy.forearm_to_own_gripper_buffer_zone_distance:g})",
     )
     parser.add_argument(
         TrialOption.LOG_TRIGGERS_ONLY,

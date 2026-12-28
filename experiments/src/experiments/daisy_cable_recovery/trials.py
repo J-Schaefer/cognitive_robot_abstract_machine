@@ -93,6 +93,7 @@ from semantic_digital_twin.collision_checking.collision_rules import (
 )
 from semantic_digital_twin.robots.daisy import DAiSy, DAiSyLink
 from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.world_entity import Body
 from sqlalchemy import select
 from typing_extensions import TYPE_CHECKING
 
@@ -255,6 +256,13 @@ class TrialSettings:
     """
     Distance in metres collision avoidance keeps the forearms from the post and the
     hanger; ``None`` for the distance of the demo.
+    """
+
+    forearm_gripper_buffer: float | None = None
+    """
+    Distance in metres collision avoidance keeps each forearm from the gripper of the
+    same arm; ``None`` for
+    :attr:`DAiSy.forearm_to_own_gripper_buffer_zone_distance`.
     """
 
     logs_triggers_only: bool = False
@@ -475,7 +483,7 @@ class RecoveryTrial:
             random_generator=np.random.default_rng(self.seed),
         )
         workcell = demo.CableWorkcell.find_or_add_to(world, robot, layout)
-        self._set_forearm_buffer(world=world, demo=demo, workcell=workcell)
+        self._set_forearm_buffers(world=world, demo=demo, workcell=workcell)
         plans = demo.CableDemoPlans(robot=robot, workcell=workcell)
         trial_recorder = TrialRecorder(
             ticks_per_sample=self.settings.recorded_ticks_per_sample
@@ -544,36 +552,62 @@ class RecoveryTrial:
                         raise HandoverFailedRepeatedly(handovers=handovers)
                     stages.insert(0, stage)
 
-    def _set_forearm_buffer(
+    def _set_forearm_buffers(
         self, *, world: World, demo: ModuleType, workcell: CableWorkcell
     ) -> None:
         """
-        Set the buffer zone of the forearms to the post and the hanger, if the settings
-        name one, leaving the one of the grippers as the demo sets it.
+        Set the buffer zones of the forearms the settings name: to the post and the
+        hanger, leaving the one of the grippers as the demo sets it, and to the gripper
+        of the same arm.
         """
-        if self.settings.forearm_hanger_buffer is None:
+        rules = []
+        if self.settings.forearm_hanger_buffer is not None:
+            (post,) = world.get_bodies_by_name(
+                name=demo.CableWorkcellMesh.CABLE_POST.body_name
+            )
+            rules.append(
+                self._buffer_rule(
+                    world=world,
+                    distance=self.settings.forearm_hanger_buffer,
+                    links=[DAiSyLink.LEFT_FOREARM, DAiSyLink.RIGHT_FOREARM],
+                    others=[post, workcell.hanger],
+                )
+            )
+        if self.settings.forearm_gripper_buffer is not None:
+            rules += [
+                self._buffer_rule(
+                    world=world,
+                    distance=self.settings.forearm_gripper_buffer,
+                    links=[forearm],
+                    others=[world.get_body_by_name(name=link) for link in gripper],
+                )
+                for forearm, gripper in (
+                    (DAiSyLink.LEFT_FOREARM, DAiSyLink.left_gripper_links()),
+                    (DAiSyLink.RIGHT_FOREARM, DAiSyLink.right_gripper_links()),
+                )
+            ]
+        if not rules:
             return
-        (post,) = world.get_bodies_by_name(
-            name=demo.CableWorkcellMesh.CABLE_POST.body_name
-        )
         with world.modify_world():
             # Later rules win over earlier ones for the pairs they cover.
-            world.collision_manager.extend_default_rules(
-                rules=[
-                    AvoidCollisionBetweenGroups(
-                        buffer_zone_distance=self.settings.forearm_hanger_buffer,
-                        violated_distance=0.0,
-                        body_group_a=[
-                            world.get_body_by_name(name=forearm)
-                            for forearm in (
-                                DAiSyLink.LEFT_FOREARM,
-                                DAiSyLink.RIGHT_FOREARM,
-                            )
-                        ],
-                        body_group_b=[post, workcell.hanger],
-                    )
-                ]
-            )
+            world.collision_manager.extend_default_rules(rules=rules)
+
+    @staticmethod
+    def _buffer_rule(
+        *, world: World, distance: float, links: list[DAiSyLink], others: list[Body]
+    ) -> AvoidCollisionBetweenGroups:
+        """
+        :param distance: The buffer zone distance in metres.
+        :param links: Links of the robot.
+        :param others: The bodies the links keep the distance from.
+        :return: The rule keeping them apart, which a contact still violates.
+        """
+        return AvoidCollisionBetweenGroups(
+            buffer_zone_distance=distance,
+            violated_distance=0.0,
+            body_group_a=[world.get_body_by_name(name=link) for link in links],
+            body_group_b=others,
+        )
 
     def _check_goals_exist(
         self, *, stage: CableDemoStage, goal_tracker: DemoGoalTracker

@@ -80,6 +80,7 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--early-release` | the first gripper opens right after the second one closed; the goals that follow allow replanning |
 | `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, see *Releasing a hand* |
 | `--forearm-hanger-buffer 0.01` | buffer zone of both forearms to post and hanger; the grippers keep 2 mm |
+| `--forearm-gripper-buffer 0.008` | buffer zone of each forearm to the gripper of the same arm, 5 mm by default |
 | `--log-triggers-only` | S0: every monitor records when it fires and stops nothing |
 | `--inject-fault KIND JOINT GOAL` | `hold`, `spring` or `limit` on a joint while the goal runs |
 | `--remove-cause NAME [NAME]` | at the stall, removes the limit and fault of a joint, or the buffer zone of two bodies |
@@ -228,8 +229,8 @@ For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instea
 
 - `run_pre_0.sh` runs 50 normal and 50 wide seeds without a recovery at 80, 50 and 20 Hz with
   braking times from 0.01 to 0.36 s.
-- `run_pre_1.sh` runs 50 seeds three times with the setup of series 18, and twice more with
-  other identifiers.
+- `run_pre_1.sh` runs 50 seeds twice with the setup of series 18; `REPETITIONS` and
+  `IDENTIFIERS` ask for more repetitions, or for some with other identifiers.
 - `run_pre_2.sh` observes all monitors on 200 normal and 500 wide seeds and on the trials
   with a fault, then labels the causes. Every setting to compare runs in the same trial:
   stalling at 1.5, 3 and 4.5 s with and without waiting for the joints, near contact at 1,
