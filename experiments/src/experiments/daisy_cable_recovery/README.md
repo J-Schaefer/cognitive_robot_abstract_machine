@@ -40,7 +40,7 @@ a `notes.md` with its settings, results and open questions.
 | `comparison.py` | comparing runs at their triggers |
 | `monitor_evaluation.py` | false alarms, missed failures, cause labels |
 | `run_pre_0.sh`, `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
-| `run_a3_forearm_buffer.sh` | A3, first part: the forearm buffer on its own |
+| `run_a3_forearm_buffer.sh` | A3, step 1: the buffer zone between each forearm and its own gripper |
 
 ## Running
 

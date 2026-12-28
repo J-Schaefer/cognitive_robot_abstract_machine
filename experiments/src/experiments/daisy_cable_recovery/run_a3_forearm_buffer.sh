@@ -1,30 +1,26 @@
 #!/usr/bin/env bash
-# A3, first part: does a larger buffer zone between the forearms and the post and hanger
-# remove the violations at regrasp#5 on its own? Runs the 200 normal development seeds with
-# the setup of series 18 at the demo's 2 mm, 5 mm and 10 mm, each with three sets of
-# identifiers to show the spread.
+# A3, step 1: which buffer zone keeps the forearms from their own gripper? Runs 200 normal and
+# 200 wide development seeds with 5, 8 and 10 mm, and 5 mm between the forearms and the post and
+# hanger. No recovery; every monitor observes without stopping a goal, so the runs with the
+# chosen buffer also count for Pre-2.
 # Needs ROS and the workspace sourced; WORKERS as an environment variable. An interrupted
 # run continues where it stopped.
 set -euo pipefail
-S=${1:-experiments/results/daisy_cable_recovery/a3_regrasp_5/forearm_buffer}
+S=${1:-experiments/results/daisy_cable_recovery/a3_forearm_gripper_buffer}
 export CRAM_ORM_BUILD=never
 E="python -m experiments.daisy_cable_recovery"
-declare -A BUFFER=(
-    [2mm]=""
-    [5mm]="--forearm-hanger-buffer 0.005"
-    [10mm]="--forearm-hanger-buffer 0.01"
-)
 mkdir -p "$S"
 git describe --always --dirty > "$S/commit.txt"
-RUNS=()
-for seed in 0 1 2; do
-    for buffer in 2mm 5mm 10mm; do
-        run="$S/${buffer}_identifiers_$seed"
-        # shellcheck disable=SC2086
+for variation in wide post-placement; do
+    RUNS=()
+    for millimetres in 5 8 10; do
+        run="$S/${variation}_gripper_${millimetres}mm"
         $E replan --output "$run" --trials 200 --workers "${WORKERS:-6}" \
-            --recovery pan-turn --identifier-seed "$seed" ${BUFFER[$buffer]}
+            --task-variation "$variation" --log-triggers-only \
+            --forearm-hanger-buffer 0.005 \
+            --forearm-gripper-buffer "$(printf '0.%03d' "$millimetres")"
         RUNS+=("$run")
-        $E summarize --runs "${RUNS[@]}" > "$S/outcomes.md"
+        $E summarize --runs "${RUNS[@]}" > "$S/outcomes_$variation.md"
     done
+    cat "$S/outcomes_$variation.md"
 done
-cat "$S/outcomes.md"
