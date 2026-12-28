@@ -12,7 +12,8 @@ a `notes.md` with its settings, results and open questions.
 
 | level | starts from | question | experiments | state |
 |---|---|---|---|---|
-| Preparation | demo start | Are runs and measurements reproducible? | Pre-1 branching | implemented |
+| Preparation | demo start | Which control rate and braking time? | Pre-0 control rate | implemented |
+| | | Are runs and measurements reproducible? | Pre-1 branching | implemented |
 | | | Do the monitors detect the right thing? | Pre-2 monitors | implemented |
 | A. Strategies | trigger states, development seeds | Which strategy fixes which failure? | A1, A2, A4 | open |
 | | | What fixes `regrasp#5`? | A3 | options implemented |
@@ -38,7 +39,7 @@ a `notes.md` with its settings, results and open questions.
 | `trials.py` | `TrialSettings`, `RecoveryTrial` (one run), `RecoveryRun` (many, one database) |
 | `comparison.py` | comparing runs at their triggers |
 | `monitor_evaluation.py` | false alarms, missed failures, cause labels |
-| `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
+| `run_pre_0.sh`, `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
 | `run_a3_forearm_buffer.sh` | A3, first part: the forearm buffer on its own |
 
 ## Running
@@ -156,7 +157,8 @@ branches.
 `RecoveryTrialRecord` per trial: options, outcome from a fixed list, failing goal and
 attempt, close pairs at the end, and one `TriggerRecord` per trigger with goal, attempt,
 monitor and setting, time, exact positions of both arms, close pairs, closed grippers,
-what the cable is attached to, and the joints at fault.
+what the cable is attached to, and the joints at fault. A `TrialMeasurements` per trial holds
+its computing time and the smallest distance of every pair that came near its buffer zone.
 
 ### Monitors
 
@@ -224,6 +226,8 @@ For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instea
 
 ## Preparation experiments
 
+- `run_pre_0.sh` runs 50 normal and 50 wide seeds without a recovery at 80, 50 and 20 Hz with
+  braking times from 0.01 to 0.36 s.
 - `run_pre_1.sh` runs 50 seeds three times with the setup of series 18, and twice more with
   other identifiers.
 - `run_pre_2.sh` observes all monitors on 200 normal and 500 wide seeds and on the trials

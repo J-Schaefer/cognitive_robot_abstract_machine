@@ -480,6 +480,61 @@ class RecoveryTrialRecord:
         )
 
 
+@dataclass(kw_only=True)
+class SmallestDistance:
+    """
+    How close two bodies came over a trial.
+    """
+
+    pair: ClosePair
+    """
+    The bodies, at their smallest distance.
+    """
+
+    goal: str
+    """
+    The goal that had started last, see :class:`DemoGoal`.
+    """
+
+    time: float
+    """
+    Simulated seconds since the trial started.
+    """
+
+
+@dataclass(kw_only=True)
+class TrialMeasurements:
+    """
+    What a trial cost and how close its bodies came.
+    """
+
+    number: int
+    """
+    See :attr:`RecoveryTrialRecord.number`.
+    """
+
+    seed: int
+    """
+    See :attr:`RecoveryTrialRecord.seed`.
+    """
+
+    computing_time: float
+    """
+    Processor seconds the trial took, over all threads of its process.
+    """
+
+    elapsed_time: float
+    """
+    Seconds the trial took on the clock, which grow with the other load of the machine.
+    """
+
+    smallest_distances: list[SmallestDistance]
+    """
+    One entry per pair of bodies that came closer than
+    :attr:`TriggerRecorder.close_pair_clearance` to its buffer zone.
+    """
+
+
 # %% recording
 
 
@@ -513,6 +568,13 @@ class TriggerRecorder(TickingExecutorExtension):
     triggers: list[TriggerRecord] = field(default_factory=list, init=False)
     """
     The triggers that fired so far.
+    """
+
+    smallest_distances: dict[tuple[str, str], SmallestDistance] = field(
+        default_factory=dict, init=False
+    )
+    """
+    How close each pair of bodies came so far, by the names of the bodies.
     """
 
     time: float = field(default=0.0, init=False)
@@ -552,9 +614,11 @@ class TriggerRecorder(TickingExecutorExtension):
 
     def after_tick(self, *, executor: StatechartExecutor) -> None:
         """
-        Record every monitor that observes True and did not after the previous tick.
+        Record every monitor that observes True and did not after the previous tick, and
+        how close the bodies are.
         """
         self.time = self._stage_start_time + executor.time
+        self._record_distances()
         firing = {
             monitor
             for monitor in self._monitors
@@ -572,6 +636,18 @@ class TriggerRecorder(TickingExecutorExtension):
         Let the time of the next stage go on from here.
         """
         self._stage_start_time = self.time
+
+    def _record_distances(self) -> None:
+        """
+        Remember the pairs that are closer than ever before.
+        """
+        for pair in self.close_pairs():
+            bodies = (pair.first_body, pair.second_body)
+            smallest = self.smallest_distances.get(bodies)
+            if smallest is None or pair.distance < smallest.pair.distance:
+                self.smallest_distances[bodies] = SmallestDistance(
+                    pair=pair, goal=str(self.goal_tracker.active_goal), time=self.time
+                )
 
     def close_pairs(self) -> list[ClosePair]:
         """

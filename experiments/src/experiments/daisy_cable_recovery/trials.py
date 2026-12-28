@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
+from time import perf_counter, process_time
 from unittest.mock import patch
 
 import numpy as np
@@ -51,6 +52,7 @@ from experiments.daisy_cable_recovery.records import (
     MonitorKind,
     MonitorSetting,
     RecoveryTrialRecord,
+    TrialMeasurements,
     TrialOutcome,
     TriggerRecorder,
 )
@@ -385,6 +387,13 @@ class RecoveryTrialFiles(TrialFiles):
         """
         return self.directory / f"trial_{self.number:03d}.record.json"
 
+    @property
+    def measurements(self) -> Path:
+        """
+        :return: The JSON encoded :class:`TrialMeasurements` of the trial.
+        """
+        return self.directory / f"trial_{self.number:03d}.measurements.json"
+
 
 @dataclass(kw_only=True)
 class RecoveryTrial:
@@ -434,6 +443,7 @@ class RecoveryTrial:
             self.files.replanning,
             self.files.recording,
             self.files.record,
+            self.files.measurements,
         ):
             log.unlink(missing_ok=True)
         # OMPL draws from one generator per process, seeded once before any planner.
@@ -445,6 +455,7 @@ class RecoveryTrial:
         """
         Build the world and perform every stage of the demo in it.
         """
+        start_time = perf_counter()
         world = CableDemoTrial.world_with_parked_daisy()
         (robot,) = world.get_semantic_annotations_by_type(
             semantic_annotation_type=DAiSy
@@ -487,6 +498,7 @@ class RecoveryTrial:
                     exception=exception,
                     trigger_recorder=trigger_recorder,
                     trial_recorder=trial_recorder,
+                    elapsed_time=perf_counter() - start_time,
                     layout=layout,
                     nominal_layout=demo.CableWorkcellLayout(),
                 )
@@ -702,17 +714,26 @@ class RecoveryTrial:
         exception: BaseException | None,
         trigger_recorder: TriggerRecorder,
         trial_recorder: TrialRecorder,
+        elapsed_time: float,
         layout: CableWorkcellLayout,
         nominal_layout: CableWorkcellLayout,
     ) -> None:
         """
-        Write the record and the recording of the trial.
+        Write the record, the measurements and the recording of the trial.
 
         The run stores both in its database, so the process of the trial does not load
         the mappings of the database.
 
         :param exception: The error the trial ended with, ``None`` if it completed.
+        :param elapsed_time: See :attr:`TrialMeasurements.elapsed_time`.
         """
+        measurements = TrialMeasurements(
+            number=self.number,
+            seed=self.seed,
+            computing_time=process_time(),
+            elapsed_time=elapsed_time,
+            smallest_distances=list(trigger_recorder.smallest_distances.values()),
+        )
         failure = (
             None if exception is None else f"{type(exception).__name__}: {exception}"
         )
@@ -748,6 +769,8 @@ class RecoveryTrial:
             ],
         )
         self.files.recording.write_text(json.dumps(to_json(recording)))
+        self.files.measurements.write_text(json.dumps(to_json(measurements)))
+        # Written last, since the run stores the trial once it finds the record.
         self.files.record.write_text(json.dumps(to_json(record)))
 
 
@@ -774,6 +797,21 @@ class RecoveryRunDatabase(RunDatabase):
                     select(RecoveryTrialRecordDAO).order_by(
                         RecoveryTrialRecordDAO.number
                     )
+                )
+            ]
+
+    def measurements(self) -> list[TrialMeasurements]:
+        """
+        :return: The measurements of every trial of the run, ordered by number; empty
+            for a run from before they were taken.
+        """
+        from experiments.orm.ormatic_interface import TrialMeasurementsDAO
+
+        with self.session() as session:
+            return [
+                measurements.from_data_access_object()
+                for measurements in session.scalars(
+                    select(TrialMeasurementsDAO).order_by(TrialMeasurementsDAO.number)
                 )
             ]
 
@@ -910,10 +948,15 @@ class RecoveryRun:
             return
         record: RecoveryTrialRecord = from_json(json.loads(files.record.read_text()))
         recording: RecordedTrial = from_json(json.loads(files.recording.read_text()))
+        measurements: TrialMeasurements = from_json(
+            json.loads(files.measurements.read_text())
+        )
         self.database.store(recorded=recording)
+        self.database.store(recorded=measurements)
         self.database.store(recorded=record)
         files.record.unlink()
         files.recording.unlink()
+        files.measurements.unlink()
         print(
             f"trial {record.number}: seed {record.seed}, {record.outcome}"
             + (f" at {record.failing_goal}" if record.failing_goal else "")
