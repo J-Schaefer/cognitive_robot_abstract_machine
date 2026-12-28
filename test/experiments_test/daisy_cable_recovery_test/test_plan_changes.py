@@ -175,6 +175,27 @@ def test_the_goals_keep_their_numbers_whatever_changes_the_plan(
     assert any(type(node) is ShoulderPanTurnPath for node in turn.descendants)
 
 
+# %% the hand-over pose
+
+
+def test_the_hand_over_does_not_follow_the_yaw_of_the_post(
+    turned_daisy_workcell: DaisyWorkcell,
+):
+    """
+    With a turned post, the first hand still holds the cable 0.3 m in front and 0.6 m to
+    the left of the robot, and both hands spread it from there to the left and right.
+    """
+    action = _regrasp(turned_daisy_workcell, [])
+    goals = DemoGoalTracker.numbered_goals(statechart=action.statechart)
+    holding, right_spread, left_spread = (
+        goals[index].goal_pose.position.to_np()[:2] for index in (1, 9, 10)
+    )
+
+    assert holding == pytest.approx([action.table_depth / 2, action.table_width / 2])
+    assert left_spread - holding == pytest.approx([0.0, 0.3])
+    assert right_spread - holding == pytest.approx([0.0, -0.3])
+
+
 # %% releasing a hand
 
 

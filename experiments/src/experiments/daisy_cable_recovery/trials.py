@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from unittest.mock import patch
@@ -82,6 +83,7 @@ from experiments.trial_review.recording import (
     TrialAttribute,
     TrialRecorder,
 )
+from giskardpy.qp.qp_controller_config import QPControllerConfig
 from krrood.adapters.json_serializer import from_json, to_json
 from ompl import util as ompl_util
 from semantic_digital_twin.collision_checking.collision_rules import (
@@ -151,6 +153,8 @@ class TrialOption(StrEnum):
     INJECT_FAULT = "--inject-fault"
     REMOVE_CAUSE = "--remove-cause"
     AT_TRIGGER = "--at-trigger"
+    CONTROL_RATE = "--control-rate"
+    BRAKING_TIME = "--braking-time"
 
 
 # %% reproducible identifiers
@@ -268,11 +272,39 @@ class TrialSettings:
     remove nothing.
     """
 
+    control_rate: float = 80.0
+    """
+    How often per simulated second the controller commands the arms; the default is the
+    rate of the real robot.
+    """
+
+    braking_time: float = 0.36
+    """
+    Seconds a joint takes to brake from its velocity limit to rest; the default is that
+    of the real robot.
+    """
+
+    ticks_per_sample: int | None = None
+    """
+    How many ticks apart the trial records the world for review; ``None`` for a sample
+    every 0.25 simulated seconds.
+    """
+
     trigger_goal: DemoGoal | None = None
     """
     The goal whose stall removes the cause or is recovered by
     :attr:`RecoveryKind.WRIST_ANGLE`; ``None`` for the first one that stalls.
     """
+
+    @property
+    def recorded_ticks_per_sample(self) -> int:
+        """
+        :return: :attr:`ticks_per_sample`, or the ticks of a sample every 0.25 simulated
+            seconds.
+        """
+        if self.ticks_per_sample is not None:
+            return self.ticks_per_sample
+        return max(1, round(0.25 * self.control_rate))
 
     @property
     def replanning_parameters(self) -> ReplanningParameters:
@@ -310,6 +342,27 @@ class StageExecutor(KinematicallySimulatedPlanExecutor):
     """
     Written once a release ends the regrasp.
     """
+
+    control_rate: float
+    """
+    See :attr:`TrialSettings.control_rate`.
+    """
+
+    braking_time: float
+    """
+    See :attr:`TrialSettings.braking_time`.
+    """
+
+    def create_qp_controller_config(self) -> QPControllerConfig:
+        """
+        Differs from :meth:`KinematicallySimulatedPlanExecutor.create_qp_controller_config`
+        in using :attr:`control_rate` and :attr:`braking_time`.
+        """
+        return QPControllerConfig(
+            target_frequency=self.control_rate,
+            braking_time=timedelta(seconds=self.braking_time),
+            verbose=False,
+        )
 
     def _is_over(self) -> bool:
         """
@@ -365,11 +418,6 @@ class RecoveryTrial:
     See :attr:`RecoveryTrialRecord.options`.
     """
 
-    ticks_per_sample: int = 5
-    """
-    How many ticks apart the trial records the world for review.
-    """
-
     largest_handovers: int = 3
     """
     How often the regrasp is performed at most while the first hand keeps the cable.
@@ -418,7 +466,9 @@ class RecoveryTrial:
         workcell = demo.CableWorkcell.find_or_add_to(world, robot, layout)
         self._set_forearm_buffer(world=world, demo=demo, workcell=workcell)
         plans = demo.CableDemoPlans(robot=robot, workcell=workcell)
-        trial_recorder = TrialRecorder(ticks_per_sample=self.ticks_per_sample)
+        trial_recorder = TrialRecorder(
+            ticks_per_sample=self.settings.recorded_ticks_per_sample
+        )
         trigger_recorder = TriggerRecorder(
             robot=robot, cable=workcell.cable, goal_tracker=goal_tracker
         )
@@ -449,6 +499,8 @@ class RecoveryTrial:
                 trial_recorder.begin_plan(name=str(stage))
                 executor = StageExecutor(
                     decision=decision,
+                    control_rate=self.settings.control_rate,
+                    braking_time=self.settings.braking_time,
                     context=StatechartContext.with_extensions(
                         world=world,
                         extensions=[

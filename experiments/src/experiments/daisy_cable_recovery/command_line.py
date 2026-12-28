@@ -74,7 +74,6 @@ def _trial(arguments: Namespace) -> RecoveryTrial:
         ),
         settings=trial_settings(options),
         options=options,
-        ticks_per_sample=arguments.ticks_per_sample,
     )
 
 
@@ -84,8 +83,8 @@ def _replan(*, arguments: Namespace, trial_options: list[str]) -> None:
 
     :param trial_options: The options every trial runs with.
     """
-    # Refuses wrong options before the first trial starts.
-    trial_settings(trial_options)
+    # Also refuses wrong options before the first trial starts.
+    trial_options = _spell_out_control_settings(trial_options)
     seeds = arguments.seeds or range(
         arguments.first_seed, arguments.first_seed + arguments.trials
     )
@@ -99,6 +98,23 @@ def _replan(*, arguments: Namespace, trial_options: list[str]) -> None:
             for seed in seeds
         ]
     )
+
+
+def _spell_out_control_settings(options: list[str]) -> list[str]:
+    """
+    :param options: The options of a trial.
+    :return: The options with the control rate and the braking time spelled out, so the
+        records tell them and a run is not continued with other ones.
+    """
+    settings = trial_settings(options)
+    spelled_out = list(options)
+    for option, value in (
+        (TrialOption.CONTROL_RATE, settings.control_rate),
+        (TrialOption.BRAKING_TIME, settings.braking_time),
+    ):
+        if option not in options:
+            spelled_out += [str(option), f"{value:g}"]
+    return spelled_out
 
 
 def _compare(arguments: Namespace) -> None:
@@ -171,6 +187,9 @@ def trial_settings(options: list[str]) -> TrialSettings:
         fault=_fault(arguments),
         removed_cause=arguments.removed_cause,
         trigger_goal=arguments.trigger_goal,
+        control_rate=arguments.control_rate,
+        braking_time=arguments.braking_time,
+        ticks_per_sample=arguments.ticks_per_sample,
     )
     if settings.logs_triggers_only and (
         settings.recovery is not RecoveryKind.NONE or settings.releases_on_trigger
@@ -231,6 +250,26 @@ def _trial_option_parser() -> ArgumentParser:
         default=defaults.identifier_seed,
         help="seed of the identifiers of the bodies; another one changes a trial by "
         "rounding errors only",
+    )
+    parser.add_argument(
+        TrialOption.CONTROL_RATE,
+        type=float,
+        default=defaults.control_rate,
+        help="how often per simulated second the controller commands the arms (default: "
+        f"{defaults.control_rate:g}, the rate of the real robot)",
+    )
+    parser.add_argument(
+        TrialOption.BRAKING_TIME,
+        type=float,
+        default=defaults.braking_time,
+        help="seconds a joint takes to brake from its velocity limit (default: "
+        f"{defaults.braking_time:g}, that of the real robot)",
+    )
+    parser.add_argument(
+        "--ticks-per-sample",
+        type=int,
+        help="how many ticks apart the world is recorded for review (default: a sample "
+        "every 0.25 simulated seconds)",
     )
     parser.add_argument(
         TrialOption.RECOVERY,
@@ -313,16 +352,12 @@ def _trial_option_parser() -> ArgumentParser:
 
 def _trial_option_parser_of_run() -> ArgumentParser:
     """
-    :return: The parser of the options that tell the trials of a run apart, and of how
-        they are recorded.
+    :return: The parser of the options that tell the trials of a run apart.
     """
     parser = ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument(TrialOption.NUMBER, type=int, required=True)
     parser.add_argument(TrialOption.SEED, type=int, required=True)
     parser.add_argument(TrialOption.DIRECTORY, type=Path, required=True)
-    parser.add_argument(
-        "--ticks-per-sample", type=int, default=RecoveryTrial.ticks_per_sample
-    )
     return parser
 
 

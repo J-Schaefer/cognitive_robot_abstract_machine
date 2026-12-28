@@ -5,7 +5,10 @@ Reading the options of a trial.
 from __future__ import annotations
 
 import pytest
-from experiments.daisy_cable_recovery.command_line import trial_settings
+from experiments.daisy_cable_recovery.command_line import (
+    _spell_out_control_settings,
+    trial_settings,
+)
 from experiments.daisy_cable_recovery.exceptions import IncompatibleTrialOptions
 from experiments.daisy_cable_recovery.goals import DemoGoal
 from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault
@@ -67,3 +70,38 @@ def test_contradicting_options_are_refused(options: list[str]):
     """
     with pytest.raises(IncompatibleTrialOptions):
         trial_settings(options)
+
+
+# %% control settings
+
+
+def test_a_run_spells_out_the_control_settings_it_was_not_given():
+    """
+    The record of a trial tells the rate and the braking time also if they are defaults.
+    """
+    options = _spell_out_control_settings([TrialOption.CONTROL_RATE, "20"])
+
+    assert trial_settings(options) == TrialSettings(control_rate=20.0)
+    assert options == [
+        TrialOption.CONTROL_RATE,
+        "20",
+        TrialOption.BRAKING_TIME,
+        f"{TrialSettings.braking_time:g}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "settings, ticks",
+    [
+        (TrialSettings(), 20),
+        (TrialSettings(control_rate=20.0), 5),
+        (TrialSettings(ticks_per_sample=1), 1),
+    ],
+)
+def test_the_world_is_recorded_every_quarter_of_a_second_unless_told_otherwise(
+    settings: TrialSettings, ticks: int
+):
+    """
+    A sample stands for the same time at every control rate.
+    """
+    assert settings.recorded_ticks_per_sample == ticks

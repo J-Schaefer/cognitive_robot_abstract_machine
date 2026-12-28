@@ -892,12 +892,10 @@ class CableGraspAction(CableAction):
 @dataclass(eq=False, repr=False, kw_only=True)
 class CableRegraspAction(CableAction):
     """
-    Regrasps a cable that is already held by one arm.
+    Regrasps a cable one arm holds: the free arm grasps its other end, both arms spread
+    it, unless :attr:`releases_after_handover`, and the arm that held it first lets go.
 
-    After the initial grasp, one arm holds the cable and the other arm is free. This
-    action positions the cable horizontally above the table and has the free arm grasp
-    the other end of the cable. Both arms then spread the cable, unless
-    :attr:`releases_after_handover`, and the arm that held it first lets go.
+    The cable is handed over at a place fixed to the root of the robot.
     """
 
     regrasp_height: float = field(default=0.5)
@@ -907,14 +905,14 @@ class CableRegraspAction(CableAction):
 
     table_width: float = field(default=1.2)
     """
-    Distance in metres along the hanger's front-facing axis from the world origin to the
-    center of the cable.
+    Twice the distance in metres from the root of the robot to the center of the cable,
+    along the y axis of the root.
     """
 
     table_depth: float = field(default=0.6)
     """
-    Distance in metres along the hanger's front-facing axis from the world origin to the
-    center of the cable.
+    Twice the distance in metres from the root of the robot to the center of the cable,
+    along the x axis of the root.
     """
 
     releases_after_handover: bool = False
@@ -933,11 +931,7 @@ class CableRegraspAction(CableAction):
         )
         side_sign = 1.0 if free_arm == self.robot.left_arm else -1.0
 
-        front_world, side_world, up_world = _hanger_axes(
-            self.cable_annotation.hanging_from.global_transform,
-            self.approach_direction,
-            self.approach_sign,
-        )
+        forward, left, up = self._robot_axes()
 
         table_z = 0.605
         target_z = table_z + self.regrasp_height
@@ -948,7 +942,7 @@ class CableRegraspAction(CableAction):
         holding_pose = self._build_mid_pose(
             up_offset=target_z,
             orientation=_gripper_orientation_from_z_axis(
-                gripper_z_axis=-up_world,
+                gripper_z_axis=-up,
                 fallback_direction=np.array([0.0, 0.0, 1.0]),
                 z_rotation=2 * pi,
             ),
@@ -959,14 +953,14 @@ class CableRegraspAction(CableAction):
             up_offset=free_grasp_z,
             side_offset=0.04,
             orientation=_gripper_orientation_from_z_axis(
-                gripper_z_axis=side_sign * side_world,
+                gripper_z_axis=-side_sign * left,
                 fallback_direction=np.array([0.0, 0.0, 1.0]),
                 z_rotation=pi,
             ).multiply(q=Quaternion.from_rpy(roll=-pi / 4, pitch=0.0, yaw=0.0)),
         )
 
         spread_orientation = _gripper_orientation_from_z_axis(
-            gripper_z_axis=self.approach_sign * front_world,
+            gripper_z_axis=forward,
             fallback_direction=np.array([0.0, 0.0, 1.0]),
             z_rotation=pi / 2,
         )
@@ -1071,42 +1065,32 @@ class CableRegraspAction(CableAction):
             *([] if self.releases_after_handover else [release]),
         ]
 
+    def _robot_axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        :return: The x, y and z axis of the root of the robot, in world coordinates.
+        """
+        rotation = np.array(self.robot.root.global_transform.to_np()[:3, :3])
+        return rotation[:, 0], rotation[:, 1], rotation[:, 2]
+
     def _build_mid_pose(
         self,
         orientation: Quaternion,
-        front_offset: float = 0.0,
         side_offset: float = 0.0,
         up_offset: float = 0.0,
     ) -> Pose3Dimensional:
         """
-        Build a pose at the center position between both arms along the hanger axes.
+        Build a pose in the middle between both arms, fixed to the root of the robot.
 
-        :param up_offset: Height along the up axis in metres.
         :param orientation: The gripper orientation quaternion.
+        :param side_offset: Distance in metres from the middle to the right of the
+            robot.
+        :param up_offset: Height along the up axis in metres.
         """
-        front_world, side_world, up_world = _hanger_axes(
-            self.cable_annotation.hanging_from.global_transform,
-            self.approach_direction,
-            self.approach_sign,
-        )
-
-        position = (
-            front_world * (self.table_depth / 2) * self.approach_sign
-            + side_world * (self.approach_sign * self.table_width / 2)
-            + up_world * (up_offset - 0.0477)
-            + front_world * front_offset
-            + side_world * side_offset
-        )
-
-        return Pose3Dimensional(
-            position=Point3Dimensional(
-                x=position[0],
-                y=position[1],
-                z=position[2],
-                reference_frame=self.world.root,
-            ),
+        return self._build_pose(
+            forward_distance=self.table_depth / 2,
+            left_distance=self.table_width / 2 - side_offset,
+            height=up_offset,
             orientation=orientation,
-            reference_frame=self.world.root,
         )
 
     def _build_spread_pose(
@@ -1117,28 +1101,48 @@ class CableRegraspAction(CableAction):
         orientation: Quaternion,
     ) -> Pose3Dimensional:
         """
-        Build a pose for spreading the arms horizontally along the side axis.
+        Build a pose for spreading the arms horizontally, fixed to the root of the
+        robot.
 
-        The left arm moves along ``-side`` and the right arm along ``+side`` so the
-        cable is stretched between them at the same height.
+        The left arm moves to the left and the right arm to the right so the cable is
+        stretched between them at the same height.
 
         :param arm: The arm to build the spread pose for.
         :param z: Height along the up axis in metres.
         :param half_length: Half the cable length in metres for the offset.
         :param orientation: The gripper orientation quaternion.
         """
-        side_sign = -1.0 if arm == self.robot.left_arm else 1.0
-
-        front_world, side_world, up_world = _hanger_axes(
-            self.cable_annotation.hanging_from.global_transform,
-            self.approach_direction,
-            self.approach_sign,
+        side_sign = 1.0 if arm == self.robot.left_arm else -1.0
+        return self._build_pose(
+            forward_distance=self.table_depth / 2,
+            left_distance=self.table_width / 2 + side_sign * half_length,
+            height=z,
+            orientation=orientation,
         )
 
+    def _build_pose(
+        self,
+        *,
+        forward_distance: float,
+        left_distance: float,
+        height: float,
+        orientation: Quaternion,
+    ) -> Pose3Dimensional:
+        """
+        :param forward_distance: Distance in metres from the root of the robot along its
+            x axis.
+        :param left_distance: Distance in metres from the root along its y axis.
+        :param height: Height in metres above the root, before the table is lowered by
+            its offset.
+        :param orientation: The gripper orientation quaternion.
+        :return: The pose in world coordinates.
+        """
+        forward, left, up = self._robot_axes()
         position = (
-            front_world * self.approach_sign * self.table_depth / 2
-            - side_world * (self.table_width / 2 - half_length * side_sign)
-            + up_world * (z - 0.0477)
+            self.robot.root.global_transform.position.to_np()[:3]
+            + forward * forward_distance
+            + left * left_distance
+            + up * (height - 0.0477)
         )
         return Pose3Dimensional(
             position=Point3Dimensional(

@@ -64,7 +64,6 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
   options to a run.
 - Collision avoidance is always on except in homing, and a trial always ends on a
   collision violation or after 5 s without progress.
-- 50 trials take about 6 minutes with 6 workers.
 
 > [!WARNING]
 > Do not edit the package while a run goes on. Every trial imports it anew.
@@ -86,8 +85,32 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--at-trigger GOAL` | the goal whose stall `--remove-cause` and `--recovery wrist-angle` act on |
 | `--identifier-seed 0` | see *Reproducibility* |
 | `--task-variation wide` | the wide workcell noise of series 19 |
+| `--control-rate 80` | how often per simulated second the controller commands the arms |
+| `--braking-time 0.36` | seconds a joint takes to brake from its velocity limit |
+| `--ticks-per-sample` | how many ticks apart the world is recorded; by default a sample every 0.25 s, which is 20 ticks at 80 Hz |
 
 ## How it works
+
+### Control settings
+
+A trial runs with the rate and the braking time of the real DAiSy (`daisy_velocity.py`): 80 Hz
+and 0.36 s. `replan` writes both into the options of every trial, so the records tell them and a
+run cannot be continued with others.
+
+Up to commit `ac1f8e4b50` the simulation ran at 20 Hz with 0.1 s. Arms then close several
+millimetres within one tick, which a small buffer zone cannot stop. Results from before and after
+cannot be compared.
+
+> [!NOTE]
+> `--control-rate 20 --braking-time 0.1` brings back the old controller, not the old hand-over
+> pose. Check out the commit in a run's `commit.txt` to repeat it. The seeds of the faults in
+> `run_pre_2.sh` and the 5 mm buffer of A3 were chosen at 20 Hz.
+
+### Hand-over pose
+
+`CableRegraspAction` hands the cable over at a point fixed to the root of the robot: 0.3 m in
+front and 0.6 m to the left for DAiSy. Up to `ac1f8e4b50` the point followed the yaw of the post
+around the robot, out of the reach of the left arm below about -0.10 rad.
 
 ### Goal names
 
