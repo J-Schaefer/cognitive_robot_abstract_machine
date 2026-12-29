@@ -41,6 +41,7 @@ a `notes.md` with its settings, results and open questions.
 | `monitor_evaluation.py` | false alarms, missed failures, cause labels |
 | `run_pre_0.sh`, `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
 | `run_a3_forearm_buffer.sh` | A3, step 1: the buffer zone between each forearm and its own gripper |
+| `run_a3_pan_turn.sh` | A3, intermediate test: the pan turn with 8 and 10 mm |
 
 ## Running
 
