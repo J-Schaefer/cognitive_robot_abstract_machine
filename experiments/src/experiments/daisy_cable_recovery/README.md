@@ -109,8 +109,8 @@ cannot be compared.
 
 > [!NOTE]
 > `--control-rate 20 --braking-time 0.1` brings back the old controller, not the old hand-over
-> pose. Check out the commit in a run's `commit.txt` to repeat it. The seeds of the faults in
-> `run_pre_2.sh` and the 5 mm buffer of A3 were chosen at 20 Hz.
+> pose. Check out the commit in a run's `commit.txt` to repeat it. The first A3
+> and Pre-2 ran with it.
 
 ### Hand-over pose
 
@@ -235,7 +235,8 @@ For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instea
   braking times from 0.01 to 0.36 s.
 - `run_pre_1.sh` runs 50 seeds twice with the setup of series 18; `REPETITIONS` and
   `IDENTIFIERS` ask for more repetitions, or for some with other identifiers.
-- `run_pre_2.sh` observes all monitors on 200 normal and 500 wide seeds and on the trials
-  with a fault, then labels the causes. Every setting to compare runs in the same trial:
+- `run_pre_2.sh` observes all monitors on the wide seeds 200 to 499 and on the trials with a fault,
+  takes the normal seeds and the wide seeds 0 to 199 from A3, then labels the causes. Every setting
+  to compare runs in the same trial:
   stalling at 1.5, 3 and 4.5 s with and without waiting for the joints, near contact at 1,
   2, 3, 5 and 10 mm, wrist turns of 0.05, 0.10 and 0.15 rad.

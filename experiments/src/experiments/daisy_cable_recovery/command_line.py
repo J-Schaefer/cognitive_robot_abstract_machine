@@ -143,16 +143,19 @@ def _compare(arguments: Namespace) -> None:
 
 def _evaluate_monitors(arguments: Namespace) -> None:
     """
-    Print the scores of the monitors of a run, and how often the diagnosis names the
-    true cause if the run was labelled.
+    Print the scores of the monitors over one or several runs, and how often the
+    diagnosis names the true cause if they were labelled.
     """
-    records = _records(arguments.run)
+    records = [record for run in arguments.run for record in _records(run)]
     print(MonitorEvaluation(records=records).describe())
     if arguments.labels is not None:
         print()
         print(
             CauseLabels.from_records(records=records).describe(
-                repetitions=_records(arguments.labels), tolerance=arguments.tolerance
+                repetitions=[
+                    record for run in arguments.labels for record in _records(run)
+                ],
+                tolerance=arguments.tolerance,
             )
         )
 
@@ -416,9 +419,18 @@ def _parser() -> ArgumentParser:
         Command.EVALUATE_MONITORS,
         help="count the false alarms and missed failures of the monitors",
     )
-    evaluate.add_argument("--run", type=Path, required=True)
     evaluate.add_argument(
-        "--labels", type=Path, help=f"output of {Command.LABEL_CAUSES} for the run"
+        "--run",
+        type=Path,
+        nargs="+",
+        required=True,
+        help="one run, or several of different seeds with the same options",
+    )
+    evaluate.add_argument(
+        "--labels",
+        type=Path,
+        nargs="+",
+        help=f"outputs of {Command.LABEL_CAUSES} for the runs",
     )
 
     for command in (replan, label):
