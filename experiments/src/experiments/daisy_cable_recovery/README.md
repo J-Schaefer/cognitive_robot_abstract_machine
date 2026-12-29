@@ -22,10 +22,13 @@ a `notes.md` with its settings, results and open questions.
 
 | seed set | seeds | `--task-variation` | used by |
 |---|---|---|---|
-| development, normal | 0–199 | `post-placement` | Pre-1, Pre-2, level A |
-| development, wide | 0–499 | `wide` | Pre-2, A1, A2 |
+| development, normal | 0–199 | `post-placement` | Pre-0, Pre-1, Pre-2, level A |
+| development, wide | 0–499 | `wide` | Pre-0, Pre-2, level A |
 | held-out | 500–999 | `wide` | B1 |
 | final | 1000–1999 | `wide` | C1 |
+
+Only development seeds may decide anything: settings, thresholds, strategies and rules. Held-out
+and final seeds run once, with everything fixed.
 
 ## Files
 
