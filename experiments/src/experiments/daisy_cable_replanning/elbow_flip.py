@@ -5,6 +5,7 @@ tool frame back where it was, and running the motion again from there.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import IntEnum
 from itertools import product
@@ -60,16 +61,15 @@ class FlippedJoint(IntEnum):
 
 
 @dataclass(kw_only=True)
-class ElbowFlip:
+class ArmFlip(ABC):
     """
-    The configurations of a UR arm with the elbow on the other side of the line from
-    shoulder to wrist and the tool frame at the same pose, within the joint limits less a
-    margin.
+    The configurations of a UR arm that keep the pose of its tool frame with one joint
+    bent the other way, within the joint limits less a margin.
     """
 
     arm: Arm
     """
-    The UR arm whose elbow is flipped.
+    The UR arm that is flipped.
     """
 
     joint_limit_margin: float
@@ -77,56 +77,40 @@ class ElbowFlip:
     Distance in radians every joint the flip moves keeps from its position limits.
     """
 
-    def flipped_configurations(self, positions: np.ndarray) -> list[np.ndarray]:
+    @abstractmethod
+    def flipped_configurations(self, *, positions: np.ndarray) -> list[np.ndarray]:
         """
         :param positions: Positions of the arm's active connections.
         :return: Every flipped configuration, one per choice of the full turns of the
-            shoulder lift and the first wrist joint, the nearest to the positions first;
-            empty if the joint limits less the margin leave none.
+            joints the flip moves, the nearest to the positions first; empty if the joint
+            limits less the margin leave none.
+        """
+
+    def _nearest_full_turns(
+        self, *, positions: np.ndarray, flipped: dict[int, float]
+    ) -> list[np.ndarray]:
+        """
+        :param positions: Positions of the arm's active connections.
+        :param flipped: The flipped positions of the joints that move, by their index.
+        :return: The positions with the flipped ones in place, one per choice of their
+            full turns, the nearest to the positions first.
         """
         connections = self.arm.active_connections
-        shoulder, elbow = (
-            positions[FlippedJoint.SHOULDER_LIFT],
-            positions[FlippedJoint.ELBOW],
-        )
-        # Mirroring the elbow across the line from shoulder to wrist turns the upper
-        # arm by twice the angle between that line and the upper arm.
-        upper_arm_turn = 2 * np.arctan2(
-            self._link_length(FlippedJoint.WRIST_1) * np.sin(elbow),
-            self._link_length(FlippedJoint.ELBOW)
-            + self._link_length(FlippedJoint.WRIST_1) * np.cos(elbow),
-        )
-        flipped = {
-            FlippedJoint.SHOULDER_LIFT: shoulder + upper_arm_turn,
-            FlippedJoint.ELBOW: -elbow,
-            # Keeps the sum of the three parallel joints, so the tool keeps its pose.
-            FlippedJoint.WRIST_1: positions[FlippedJoint.WRIST_1]
-            - upper_arm_turn
-            + 2 * elbow,
-        }
         alternatives = [
             self._full_turns_within_limits(
-                position=flipped[joint], connection=connections[joint]
+                position=position, connection=connections[joint]
             )
-            for joint in FlippedJoint
+            for joint, position in flipped.items()
         ]
         configurations = []
         for choice in product(*alternatives):
             configuration = positions.copy()
-            configuration[list(FlippedJoint)] = choice
+            configuration[list(flipped)] = choice
             configurations.append(configuration)
         return sorted(
             configurations,
             key=lambda configuration: np.max(np.abs(configuration - positions)),
         )
-
-    def _link_length(self, joint: FlippedJoint) -> float:
-        """
-        :return: The offset along the x axis of the joint's parent link at which the
-            joint sits, the length of the link before it.
-        """
-        connection = self.arm.active_connections[joint]
-        return float(connection.parent_T_connection_expression.to_np()[0, 3])
 
     def _full_turns_within_limits(
         self, *, position: float, connection: ActiveConnection1DOF
@@ -146,6 +130,43 @@ class ElbowFlip:
         ]
 
 
+@dataclass(kw_only=True)
+class ElbowFlip(ArmFlip):
+    """
+    The flip that puts the elbow on the other side of the line from shoulder to wrist.
+    """
+
+    def flipped_configurations(self, *, positions: np.ndarray) -> list[np.ndarray]:
+        shoulder, elbow = (
+            positions[FlippedJoint.SHOULDER_LIFT],
+            positions[FlippedJoint.ELBOW],
+        )
+        # Mirroring the elbow across the line from shoulder to wrist turns the upper
+        # arm by twice the angle between that line and the upper arm.
+        upper_arm_turn = 2 * np.arctan2(
+            self._link_length(joint=FlippedJoint.WRIST_1) * np.sin(elbow),
+            self._link_length(joint=FlippedJoint.ELBOW)
+            + self._link_length(joint=FlippedJoint.WRIST_1) * np.cos(elbow),
+        )
+        flipped = {
+            FlippedJoint.SHOULDER_LIFT: shoulder + upper_arm_turn,
+            FlippedJoint.ELBOW: -elbow,
+            # Keeps the sum of the three parallel joints, so the tool keeps its pose.
+            FlippedJoint.WRIST_1: positions[FlippedJoint.WRIST_1]
+            - upper_arm_turn
+            + 2 * elbow,
+        }
+        return self._nearest_full_turns(positions=positions, flipped=flipped)
+
+    def _link_length(self, *, joint: FlippedJoint) -> float:
+        """
+        :return: The offset along the x axis of the joint's parent link at which the
+            joint sits, the length of the link before it.
+        """
+        connection = self.arm.active_connections[joint]
+        return float(connection.parent_T_connection_expression.to_np()[0, 3])
+
+
 # %% the motion
 
 
@@ -161,16 +182,14 @@ class ElbowFlipPath(StraightJointPath):
     Distance in radians every joint the flip moves keeps from its position limits.
     """
 
-    def goal_configurations(self, *, start: np.ndarray) -> list[np.ndarray]:
-        """
-        :raises NoElbowFlipWithinJointLimits: If no flipped configuration keeps the
-            margin to the joint limits.
-        """
+    def goal_configurations(
+        self, *, start: np.ndarray
+    ) -> list[np.ndarray] | NoElbowFlipWithinJointLimits:
         candidates = ElbowFlip(
             arm=self.moving_arm.arm, joint_limit_margin=self.joint_limit_margin
-        ).flipped_configurations(start)
+        ).flipped_configurations(positions=start)
         if not candidates:
-            raise NoElbowFlipWithinJointLimits(
+            return NoElbowFlipWithinJointLimits(
                 start=start.tolist(), joint_limit_margin=self.joint_limit_margin
             )
         return candidates

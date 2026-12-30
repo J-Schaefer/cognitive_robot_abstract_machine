@@ -324,7 +324,7 @@ class ActiveMotionTracker(TickingExecutorExtension):
     The motions that were running after the previous tick.
     """
 
-    def begin_stage(self, stage: str) -> None:
+    def begin_stage(self, *, stage: str) -> None:
         """
         Restart the numbering of motions for the next stage.
 

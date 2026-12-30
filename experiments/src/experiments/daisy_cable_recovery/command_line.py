@@ -9,13 +9,16 @@ from argparse import ArgumentParser, Namespace
 from pathlib import Path
 
 from experiments.daisy_cable_recovery.comparison import OutcomeSummary, RunComparison
+from experiments.daisy_cable_recovery.diagnosis import StallCause
 from experiments.daisy_cable_recovery.exceptions import IncompatibleTrialOptions
 from experiments.daisy_cable_recovery.goals import DemoGoal
 from experiments.daisy_cable_recovery.monitor_evaluation import (
     CauseLabels,
     MonitorEvaluation,
+    StalledTrial,
 )
-from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault
+from experiments.daisy_cable_recovery.reachability import UnreachableGoalResponse
+from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault, Strategy
 from experiments.daisy_cable_recovery.trials import (
     Command,
     PlannedTrial,
@@ -57,6 +60,16 @@ def run_from_command_line() -> None:
             RecoveryRun(
                 output_directory=arguments.output, workers=arguments.workers
             ).run(trials=labels.planned_trials())
+        case Command.LIST_STALLS:
+            print(
+                *(
+                    stalled.record.seed
+                    for run in arguments.runs
+                    for stalled in StalledTrial.from_records(records=_records(run))
+                    if stalled.record.failing_goal == str(arguments.goal)
+                    and stalled.diagnosis.cause is arguments.cause
+                )
+            )
         case Command.EVALUATE_MONITORS:
             _evaluate_monitors(arguments)
 
@@ -188,6 +201,9 @@ def trial_settings(options: list[str]) -> TrialSettings:
         releases_on_trigger=arguments.releases_on_trigger,
         forearm_hanger_buffer=arguments.forearm_hanger_buffer,
         forearm_gripper_buffer=arguments.forearm_gripper_buffer,
+        wrist_hanger_buffer=arguments.wrist_hanger_buffer,
+        forced_recoveries=arguments.forced_recoveries,
+        unreachable_goal_response=arguments.unreachable_goal_response,
         logs_triggers_only=arguments.logs_triggers_only,
         fault=_fault(arguments),
         removed_cause=arguments.removed_cause,
@@ -210,6 +226,15 @@ def trial_settings(options: list[str]) -> TrialSettings:
         raise IncompatibleTrialOptions(
             reason=f"{RecoveryKind.WRIST_ANGLE} recovers the goal "
             f"{TrialOption.AT_TRIGGER} names."
+        )
+    if settings.forced_recoveries and (
+        settings.trigger_goal is None
+        or settings.recovery is RecoveryKind.WRIST_ANGLE
+        or settings.removed_cause
+    ):
+        raise IncompatibleTrialOptions(
+            reason=f"{TrialOption.FORCE_RECOVERY} needs the goal of "
+            f"{TrialOption.AT_TRIGGER} for itself."
         )
     if settings.releases_after_handover and settings.releases_on_trigger:
         raise IncompatibleTrialOptions(
@@ -248,7 +273,7 @@ def _trial_option_parser() -> ArgumentParser:
         help="how far the trials vary the task around the nominal demo",
     )
     parser.add_argument(
-        "--identifier-seed",
+        TrialOption.IDENTIFIER_SEED,
         type=int,
         default=defaults.identifier_seed,
         help="seed of the identifiers of the bodies; another one changes a trial by "
@@ -327,6 +352,32 @@ def _trial_option_parser() -> ArgumentParser:
         f"(default: {DAiSy.forearm_to_own_gripper_buffer_zone_distance:g})",
     )
     parser.add_argument(
+        "--wrist-hanger-buffer",
+        type=float,
+        help="buffer zone in metres of the first wrist link and the gripper base of both "
+        "arms to the post and the hanger",
+    )
+    parser.add_argument(
+        TrialOption.FORCE_RECOVERY,
+        dest="forced_recoveries",
+        type=Strategy,
+        choices=list(Strategy),
+        nargs="+",
+        default=[],
+        help=f"recover the goal of {TrialOption.AT_TRIGGER} with this strategy, and with "
+        "the next one each time it is stopped again; other recoveries only act on the "
+        "goals before it, and nothing recovers a goal after it",
+    )
+    parser.add_argument(
+        TrialOption.ON_UNREACHABLE_GOAL,
+        dest="unreachable_goal_response",
+        type=UnreachableGoalResponse,
+        choices=list(UnreachableGoalResponse),
+        default=defaults.unreachable_goal_response,
+        help=f"what {TrialOption.FORCE_RECOVERY} does if no configuration reaches the "
+        "goal without a collision",
+    )
+    parser.add_argument(
         TrialOption.LOG_TRIGGERS_ONLY,
         dest="logs_triggers_only",
         action="store_true",
@@ -354,7 +405,8 @@ def _trial_option_parser() -> ArgumentParser:
         dest="trigger_goal",
         type=lambda text: DemoGoal.from_text(text=text),
         metavar="GOAL",
-        help=f"the goal whose stall {TrialOption.REMOVE_CAUSE} and "
+        help=f"the goal whose stall {TrialOption.REMOVE_CAUSE}, "
+        f"{TrialOption.FORCE_RECOVERY} and "
         f"{TrialOption.RECOVERY} {RecoveryKind.WRIST_ANGLE} act on",
     )
     return parser
@@ -413,6 +465,17 @@ def _parser() -> ArgumentParser:
         help="repeat every stalled trial once per suspected cause, without that cause",
     )
     label.add_argument("--run", type=Path, required=True)
+
+    stalls = commands.add_parser(
+        Command.LIST_STALLS, help="print the seeds that stalled in a goal for a cause"
+    )
+    stalls.add_argument("--runs", type=Path, nargs="+", required=True)
+    stalls.add_argument(
+        "--goal", type=lambda text: DemoGoal.from_text(text=text), required=True
+    )
+    stalls.add_argument(
+        "--cause", type=StallCause, choices=list(StallCause), required=True
+    )
 
     evaluate = commands.add_parser(
         Command.EVALUATE_MONITORS,

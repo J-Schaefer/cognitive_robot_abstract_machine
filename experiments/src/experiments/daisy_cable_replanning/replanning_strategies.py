@@ -14,7 +14,6 @@ from enum import StrEnum
 import krrood.symbolic_math.symbolic_math as sm
 import numpy as np
 from coraplex.plans.plan_transformation import RecoveryByInsertion
-from cramph.composites import Parallel, StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
 from cramph.node import CompositeNode, EndedByOwner, NodeArtifacts, StatechartNode
@@ -30,6 +29,7 @@ from experiments.daisy_cable_replanning.replanning import (
     PlannedJointPathToPose,
     ProbedJointState,
     RecoveryBeforeStuckMotion,
+    RefusablePath,
     ReplannedGoal,
     ReplanningLog,
     ReplanningParameters,
@@ -37,6 +37,7 @@ from experiments.daisy_cable_replanning.replanning import (
     RetractAlongRememberedPath,
 )
 from experiments.daisy_cable_replanning.shoulder_pan_turn import ShoulderPanTurnPath
+from experiments.daisy_cable_replanning.wrist_flip import WristFlipPath
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.motion_statechart.monitors.joint_monitors import (
     CloseToJointConfigurations,
@@ -50,6 +51,7 @@ from giskardpy.motion_statechart.tasks.joint_tasks import (
     RetractToLastSafeJointConfiguration,
 )
 from giskardpy.ticked_node import GiskardTickedNode
+from semantic_digital_twin.collision_checking.collision_detector import ClosestPoints
 from semantic_digital_twin.collision_checking.collision_matrix import (
     CollisionCheck,
     CollisionMatrix,
@@ -135,12 +137,18 @@ class ArmNearContact(MotionStatechartNode, EndedByOwner):
         Differs from :meth:`~cramph.node.StatechartNode.on_tick` in observing whether a
         pair is in contact.
         """
+        if self.contacts():
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
+
+    def contacts(self) -> list[ClosestPoints]:
+        """
+        :return: The pairs that are in contact now.
+        """
         positions = np.array([connection.position for connection in self.connections])
-        if ProbedJointState(
+        return ProbedJointState(
             world=self.world, connections=self.connections
-        ).is_collision_free(positions, self.contact_pairs):
-            return ObservationStateValue.FALSE
-        return ObservationStateValue.TRUE
+        ).contacts_closer_than_allowed(positions, self.contact_pairs)
 
 
 @dataclass(kw_only=True)
@@ -526,13 +534,34 @@ class Recovery(ABC):
         replanned: ReplannedGoal,
         parameters: ReplanningParameters,
         replanning_log: ReplanningLog,
-    ) -> JointWaypointPath:
+    ) -> RefusablePath | None:
         """
         :param replanned: The pose goal that is replaced.
         :param parameters: How the recovery's path is planned.
         :param replanning_log: Where the path is recorded.
-        :return: The step moving the arm.
+        :return: The step moving the arm, ``None`` if it is not moved.
         """
+
+
+@dataclass(kw_only=True)
+class RetryRecovery(Recovery):
+    """
+    Running the goal again from where the retreat left the arm.
+    """
+
+    avoids_collisions: bool = field(default=False, init=False)
+    """
+    Without a motion, it does not matter.
+    """
+
+    def recovery_step(
+        self,
+        *,
+        replanned: ReplannedGoal,
+        parameters: ReplanningParameters,
+        replanning_log: ReplanningLog,
+    ) -> None:
+        return None
 
 
 @dataclass(kw_only=True)
@@ -600,10 +629,46 @@ class ElbowFlipRecovery(Recovery):
 
 
 @dataclass(kw_only=True)
+class WristFlipRecovery(Recovery):
+    """
+    Bending the second wrist joint the other way, with the tool frame back where it was,
+    along a straight joint path checked to be free of collisions unless Giskard avoids
+    them.
+    """
+
+    joint_limit_margin: float
+    """
+    Distance in radians every joint the flip moves keeps from its position limits.
+    """
+
+    def recovery_step(
+        self,
+        *,
+        replanned: ReplannedGoal,
+        parameters: ReplanningParameters,
+        replanning_log: ReplanningLog,
+    ) -> WristFlipPath:
+        return WristFlipPath(
+            name="wrist flip",
+            connections=replanned.arm.active_connections,
+            moving_arm=replanned,
+            joint_limit_margin=self.joint_limit_margin,
+            parameters=parameters,
+            replanning_log=replanning_log,
+            checks_collisions=not self.avoids_collisions,
+        )
+
+
+@dataclass(kw_only=True)
 class ShoulderPanTurnRecovery(Recovery):
     """
     Turning the shoulder pan joint half a turn towards the limit further away, along a
     straight joint path checked to be free of collisions unless Giskard avoids them.
+    """
+
+    tries_opposite_direction: bool = False
+    """
+    See :attr:`ShoulderPanTurnSettings.tries_opposite_direction`.
     """
 
     def recovery_step(
@@ -617,6 +682,7 @@ class ShoulderPanTurnRecovery(Recovery):
             name="shoulder pan turn",
             connections=replanned.arm.active_connections,
             moving_arm=replanned,
+            tries_opposite_direction=self.tries_opposite_direction,
             parameters=parameters,
             replanning_log=replanning_log,
             checks_collisions=not self.avoids_collisions,
@@ -653,6 +719,12 @@ class ComposedReplanning(ReplanningTransformation):
     goal gave way.
     """
 
+    goes_on_when_refused: bool = False
+    """
+    Whether the goal runs again from where the retreat left the arm if the path of the
+    recovery is refused, rather than ending the plan with the refusal.
+    """
+
     def __post_init__(self) -> None:
         """
         :raises ReplanningWithoutTrigger: If :attr:`triggers` is empty.
@@ -674,18 +746,22 @@ class ComposedReplanning(ReplanningTransformation):
             trigger.monitor(replanned=replanned, parameters=self.parameters)
             for trigger in self.triggers
         ]
-        recovery_steps = [
-            self._guarded(
-                step=self.recovery.recovery_step(
+        recovery_steps = []
+        recovery_step = self.recovery.recovery_step(
+            replanned=replanned,
+            parameters=self.parameters,
+            replanning_log=self.replanning_log,
+        )
+        if recovery_step is not None:
+            recovery_step.stays_when_refused = self.goes_on_when_refused
+            recovery_steps.append(
+                self._guarded(
+                    step=recovery_step,
+                    avoids_collisions=self.recovery.avoids_collisions,
                     replanned=replanned,
-                    parameters=self.parameters,
-                    replanning_log=self.replanning_log,
-                ),
-                avoids_collisions=self.recovery.avoids_collisions,
-                replanned=replanned,
+                )
             )
-        ]
-        monitored_goal = replanned.goal
+        path_monitor = None
         if self.retreat is not None:
             retreat = self.retreat.plan_retreat(
                 replanned=replanned,
@@ -700,19 +776,12 @@ class ComposedReplanning(ReplanningTransformation):
                     replanned=replanned,
                 ),
             )
-            if retreat.path_monitor is not None:
-                monitored_goal = Parallel(
-                    name=f"{replanned.goal.name} remembering its path",
-                    nodes=[replanned.goal, retreat.path_monitor],
-                    minimum_success=1,
-                )
-        for monitor in trigger_monitors:
-            monitored_goal = StoppedWhenTrue(
-                monitor=monitor, monitored_node=monitored_goal
-            )
+            path_monitor = retreat.path_monitor
         return HandledOnFailure(
             name=replanned.goal.name,
-            handled_node=monitored_goal,
+            handled_node=replanned.stopped_by(
+                monitors=trigger_monitors, path_monitor=path_monitor
+            ),
             failure_handling_strategy=RecoveryByInsertion(
                 maximum_attempts=1,
                 transformation=RecoveryBeforeStuckMotion(steps=recovery_steps),

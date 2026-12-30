@@ -13,10 +13,10 @@ from math import cos, pi
 
 import krrood.symbolic_math.symbolic_math as sm
 import numpy as np
+from coraplex.plans.plan_transformation import PlanTransformation
 from cramph.composites import CompositeNodeEndingItsChildren, Sequence
 from cramph.data_types import ObservationStateValue
 from cramph.node import CompositeNode, EndedByOwner, NodeArtifacts, StatechartNode
-from experiments.daisy_cable_recovery.goals import DemoGoalTracker
 from experiments.daisy_cable_replanning.replanning import (
     ReplannedGoal,
     ReplanningParameters,
@@ -387,10 +387,9 @@ class TriggerObservation(ReplanningTransformation):
     The triggers to observe.
     """
 
-    leaves_out_shared_cable_goals: bool = False
+    left_to: list[PlanTransformation] = field(default_factory=list)
     """
-    Whether the goals with both hands on the cable are left to something else that
-    watches them.
+    What recovers goals of its own; those goals are not observed.
     """
 
     @staticmethod
@@ -441,9 +440,9 @@ class TriggerObservation(ReplanningTransformation):
         return (
             isinstance(plan_node.parent_node, Sequence)
             and self._arm_moved_by(plan_node) is not None
-            and not (
-                self.leaves_out_shared_cable_goals
-                and DemoGoalTracker.has_both_hands_on_the_cable(goal=plan_node)
+            and not any(
+                transformation.is_applicable(plan_node=plan_node)
+                for transformation in self.left_to
             )
         )
 

@@ -5,6 +5,7 @@ hand, each in a way none of the parts of the replanning experiments does.
 
 from __future__ import annotations
 
+from abc import ABC
 from dataclasses import dataclass, field
 from enum import StrEnum
 from math import pi
@@ -13,11 +14,12 @@ import numpy as np
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.plan_transformation import (
     ConfigurationTransformation,
+    PlanTransformation,
     RecoveryByInsertion,
 )
 from coraplex.robot_plans.actions.core.cable_actions import CableRegraspAction
 from coraplex.robot_plans.actions.core.robot_body import SetGripperAction
-from cramph.composites import Parallel, Sequence, StoppedWhenTrue, TryInOrder
+from cramph.composites import Sequence, TryInOrder
 from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
 from cramph.node import (
@@ -289,18 +291,6 @@ class ReleasingReplanning(ReplanningTransformation):
             connections=replanned.arm.active_connections,
             waypoint_spacing=0.0,
         )
-        monitored_goal = Parallel(
-            name=f"{replanned.goal.name} remembering its path",
-            nodes=[replanned.goal, path],
-            minimum_success=1,
-        )
-        for trigger in self.triggers:
-            monitored_goal = StoppedWhenTrue(
-                monitor=trigger.monitor(
-                    replanned=replanned, parameters=self.parameters
-                ),
-                monitored_node=monitored_goal,
-            )
         steps = [
             TryInOrder(
                 name="release the hand without the cable",
@@ -322,7 +312,13 @@ class ReleasingReplanning(ReplanningTransformation):
         ]
         return HandledOnFailure(
             name=replanned.goal.name,
-            handled_node=monitored_goal,
+            handled_node=replanned.stopped_by(
+                monitors=[
+                    trigger.monitor(replanned=replanned, parameters=self.parameters)
+                    for trigger in self.triggers
+                ],
+                path_monitor=path,
+            ),
             failure_handling_strategy=RecoveryByInsertion(
                 maximum_attempts=1,
                 transformation=RecoveryBeforeStuckMotion(steps=steps),
@@ -355,9 +351,9 @@ class ReleasingReplanning(ReplanningTransformation):
 
 
 @dataclass(kw_only=True)
-class ReplanningOfOneGoal(ComposedReplanning):
+class OneGoalOnly(ReplanningTransformation, ABC):
     """
-    Recovers :attr:`goal` only and leaves every other goal as it is.
+    Replaces :attr:`goal` only and leaves every other goal as it is.
     """
 
     goal: DemoGoal
@@ -372,7 +368,7 @@ class ReplanningOfOneGoal(ComposedReplanning):
 
     def is_applicable(self, *, plan_node: CartesianPose) -> bool:
         """
-        Differs from :meth:`ComposedReplanning.is_applicable` in applying to
+        Differs from :meth:`ReplanningTransformation.is_applicable` in applying to
         :attr:`goal` only.
         """
         if (
@@ -382,6 +378,43 @@ class ReplanningOfOneGoal(ComposedReplanning):
             return False
         goals = self.goal_tracker.numbered_goals(statechart=plan_node.statechart)
         return goals.index(plan_node) == self.goal.index
+
+
+@dataclass(kw_only=True)
+class ReplanningOfOneGoal(OneGoalOnly, ComposedReplanning):
+    """
+    Recovers one goal as :class:`ComposedReplanning` does.
+    """
+
+
+@dataclass(kw_only=True)
+class EarlierGoalsOnly(PlanTransformation[CartesianPose]):
+    """
+    Applies a transformation only to the goals the plan runs before :attr:`goal`.
+    """
+
+    transformation: ReplanningTransformation
+    """
+    What is applied.
+    """
+
+    goal: DemoGoal
+    """
+    The first goal that is left as it is.
+    """
+
+    goal_tracker: DemoGoalTracker
+    """
+    Numbers the goals and knows the running stage.
+    """
+
+    def is_applicable(self, *, plan_node: CartesianPose) -> bool:
+        return self.transformation.is_applicable(
+            plan_node=plan_node
+        ) and self.goal_tracker.runs_before(node=plan_node, goal=self.goal)
+
+    def apply(self, *, plan_node: CartesianPose) -> None:
+        self.transformation.apply(plan_node=plan_node)
 
 
 # %% leaving a wrist singularity

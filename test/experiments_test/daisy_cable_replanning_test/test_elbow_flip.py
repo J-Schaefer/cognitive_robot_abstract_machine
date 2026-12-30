@@ -110,7 +110,7 @@ def test_flipped_configurations_keep_the_tool_pose_and_the_joint_limit_margin(
     pose = _tool_pose(parked_daisy_world, arm, _REACHING_RIGHT_ARM)
 
     flipped = ElbowFlip(arm=arm, joint_limit_margin=margin).flipped_configurations(
-        _REACHING_RIGHT_ARM
+        positions=_REACHING_RIGHT_ARM
     )
 
     assert flipped
@@ -135,7 +135,7 @@ def test_flipped_configurations_are_sorted_nearest_first(parked_daisy_world: Wor
     arm = _robot(parked_daisy_world).right_arm
 
     flipped = ElbowFlip(arm=arm, joint_limit_margin=pi / 4).flipped_configurations(
-        _REACHING_RIGHT_ARM
+        positions=_REACHING_RIGHT_ARM
     )
 
     distances = [np.max(np.abs(c - _REACHING_RIGHT_ARM)) for c in flipped]
@@ -150,11 +150,13 @@ def test_elbow_bent_further_than_the_margin_allows_has_no_flip(
     positions[FlippedJoint.ELBOW] = pi / 2 + 0.1
 
     assert (
-        ElbowFlip(arm=arm, joint_limit_margin=pi / 2).flipped_configurations(positions)
+        ElbowFlip(arm=arm, joint_limit_margin=pi / 2).flipped_configurations(
+            positions=positions
+        )
         == []
     )
     assert ElbowFlip(arm=arm, joint_limit_margin=pi / 4).flipped_configurations(
-        positions
+        positions=positions
     )
 
 
@@ -170,7 +172,7 @@ def test_flip_path_runs_from_the_arm_to_the_nearest_flip_and_is_logged(
     )
     nearest = ElbowFlip(
         arm=path.moving_arm.arm, joint_limit_margin=pi / 4
-    ).flipped_configurations(_REACHING_RIGHT_ARM)[0]
+    ).flipped_configurations(positions=_REACHING_RIGHT_ARM)[0]
 
     waypoints = path.plan_waypoints()
 

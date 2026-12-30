@@ -587,6 +587,8 @@ across 0, with every other joint held. The pose goal then runs again from there.
   `NoCollisionFreeStraightJointPath` if the turn collides. With
   `--turn-with-collision-avoidance`, it turns unchecked with Giskard's collision
   avoidance on.
+- With `--turn-opposite-if-refused`, the arm turns towards the nearer limit if the first turn
+  collides and there is room for it.
 - The trial fails if the turn would pass the limit (`NoShoulderPanTurnWithinJointLimits`)
   or both grippers are closed (`BothHandsHoldTheCable`).
 
@@ -642,7 +644,10 @@ ComposedReplanning(
 |---|---|
 | trigger | `Stalling`, `StallingClearOfCollisions`, `NearContact`, `NearIllegalJointState` |
 | retreat | `RetractToLastSafeJointState` (needs `NearIllegalJointState`), `RetraceRecentControlCycles`, `RetraceMotion`, `RetraceToLastClearJointState` |
-| recovery | `PlannedPathRecovery`, `ElbowFlipRecovery`, `ShoulderPanTurnRecovery` |
+| recovery | `PlannedPathRecovery`, `ElbowFlipRecovery`, `WristFlipRecovery`, `ShoulderPanTurnRecovery`, `RetryRecovery` (only the retreat) |
+
+With `goes_on_when_refused`, a refused path does not end the plan: the goal runs again from where
+the retreat left the arm, and the path keeps the refusal.
 
 `CableDemoTrial` builds the strategy from the command line options.
 

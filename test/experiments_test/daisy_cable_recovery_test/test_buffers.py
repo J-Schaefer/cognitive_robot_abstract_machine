@@ -11,6 +11,7 @@ from experiments.daisy_cable_recovery.trials import (
     RecoveryTrial,
     RecoveryTrialFiles,
     TrialSettings,
+    WristLinkNearHanger,
 )
 from experiments.daisy_cable_replanning.cable_demo import DemoScript
 from semantic_digital_twin.robots.daisy import DAiSy, DAiSyLink
@@ -79,3 +80,42 @@ def test_each_buffer_of_the_forearms_is_set_on_its_own(
         body_a=body(name=DAiSyLink.LEFT_FOREARM), body_b=daisy_workcell.hanger
     ) == (hanger_buffer or hanger_before)
     assert [distance(body_a=a, body_b=b) for a, b in others] == others_before
+
+
+def test_the_wrist_gets_a_buffer_to_the_hanger_and_the_fingers_keep_theirs(
+    daisy_workcell: DaisyWorkcell, tmp_path: Path
+):
+    """
+    The first wrist link and the gripper base of both arms get it, the forearms and the
+    finger tips do not.
+    """
+    world = daisy_workcell.world
+    world.collision_manager.update_collision_matrix()
+
+    def distances(links: list[str]) -> list[float]:
+        return [
+            world.collision_manager.get_buffer_zone_distance(
+                body_a=world.get_body_by_name(name=link), body_b=daisy_workcell.hanger
+            )
+            for link in links
+        ]
+
+    others = [DAiSyLink.RIGHT_FOREARM, DAiSyLink.RIGHT_GRIPPER_LEFT_FINGER_TIP]
+    others_before = distances(others)
+    trial = RecoveryTrial(
+        number=0,
+        seed=0,
+        files=RecoveryTrialFiles(directory=tmp_path, number=0),
+        settings=TrialSettings(wrist_hanger_buffer=0.005),
+        options=[],
+    )
+
+    trial._set_forearm_buffers(
+        world=world,
+        demo=DemoScript.daisy_cable_demo().load(),
+        workcell=daisy_workcell,
+    )
+    world.collision_manager.update_collision_matrix()
+
+    assert distances(list(WristLinkNearHanger)) == [0.005] * len(WristLinkNearHanger)
+    assert distances(others) == others_before

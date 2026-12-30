@@ -88,6 +88,47 @@ class HandoverFailedRepeatedly(DataclassException):
 
 
 @dataclass(kw_only=True)
+class ContactDuringRecovery(DataclassException):
+    """
+    Raised when an arm touches something while it retraces its motion or is recovered,
+    where collision avoidance leaves it alone.
+    """
+
+    step: str
+    """
+    Name of the step the arm moved in.
+    """
+
+    def error_message(self) -> str:
+        return f"The arm touched something during '{self.step}'."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Check whether something kept a joint from following, so the arm left the "
+            "path that was checked."
+        )
+
+
+@dataclass(kw_only=True)
+class GoalUnreachable(DataclassException):
+    """
+    Raised when a goal is given up because no configuration of its arm reaches it
+    without a collision.
+    """
+
+    goal: str
+    """
+    The goal, see :class:`~experiments.daisy_cable_recovery.goals.DemoGoal`.
+    """
+
+    def error_message(self) -> str:
+        return f"No configuration of the arm reaches {self.goal} without a collision."
+
+    def suggest_correction(self) -> str:
+        return "Move the target or what is in its way, or use the other arm."
+
+
+@dataclass(kw_only=True)
 class RunWithOtherOptions(DataclassException):
     """
     Raised when a run is continued with other options than it was started with, which

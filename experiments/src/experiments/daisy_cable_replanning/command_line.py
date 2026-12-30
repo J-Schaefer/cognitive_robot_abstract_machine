@@ -193,7 +193,8 @@ def _shoulder_pan_turn(arguments: Namespace) -> ShoulderPanTurnSettings | None:
     if not arguments.turns_shoulder_pan:
         return None
     return ShoulderPanTurnSettings(
-        avoids_collisions=arguments.turns_with_collision_avoidance
+        avoids_collisions=arguments.turns_with_collision_avoidance,
+        tries_opposite_direction=arguments.tries_opposite_direction,
     )
 
 
@@ -254,6 +255,7 @@ def _parser() -> ArgumentParser:
         contact_trigger_distance=ReplanningParameters.contact_trigger_distance,
         turns_shoulder_pan=False,
         turns_with_collision_avoidance=False,
+        tries_opposite_direction=False,
         flips_with_collision_avoidance=False,
     )
     trigger = replan.add_mutually_exclusive_group(required=True)
@@ -460,6 +462,13 @@ def _parser() -> ArgumentParser:
             action="store_true",
             help="turn with Giskard's collision avoidance on instead of along a turn "
             f"checked to be free of collisions; use with {TrialOption.SHOULDER_PAN_TURN}",
+        )
+        command.add_argument(
+            TrialOption.TURN_OPPOSITE_IF_REFUSED,
+            dest="tries_opposite_direction",
+            action="store_true",
+            help="turn towards the nearer limit if the turn towards the one further "
+            f"away collides; use with {TrialOption.SHOULDER_PAN_TURN}",
         )
         command.add_argument(
             TrialOption.FLIP_WITH_COLLISION_AVOIDANCE,

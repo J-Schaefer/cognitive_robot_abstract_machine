@@ -99,7 +99,7 @@ class StuckMotionCableDemo:
             )
             for stage in demo.CableDemoStage:
                 print(f"Performing the {stage} stage.", flush=True)
-                motion_tracker.begin_stage(stage)
+                motion_tracker.begin_stage(stage=stage)
                 executor = self.execution.executor_type(
                     context=StatechartContext.with_extensions(
                         world=world,

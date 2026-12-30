@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from math import pi
 
+import numpy as np
 import pytest
 from cramph.context import StatechartContext
 from cramph.executor import StatechartExecutor
@@ -17,6 +18,10 @@ from experiments.daisy_cable_recovery.faults import (
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault
 from cramph.statechart import Statechart
+from experiments.daisy_cable_replanning.replanning import (
+    PathSinceMotionStart,
+    RetractAlongRememberedPath,
+)
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList, JointState
 from semantic_digital_twin.robots.daisy import DAiSy, DAiSyJoint, DAiSyLink
@@ -99,6 +104,48 @@ def test_a_fault_keeps_the_joint_near_where_the_goal_started_until_it_is_removed
 
     assert abs(held_back_at - start) <= reach + first_step
     assert elbow.position == pytest.approx(start + 1.0, abs=0.02)
+
+
+class GoalBeingRecovered(DemoGoalTracker):
+    """
+    A tracker whose goal was stopped and is to run again.
+    """
+
+    def is_running(self, *, goal: DemoGoal) -> bool:
+        return False
+
+    def is_being_recovered(self, *, goal: DemoGoal) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("is_retracing", [True, False])
+@pytest.mark.parametrize("kind", list(FaultKind))
+def test_a_fault_outlasts_the_goal_but_lets_a_held_joint_retrace(
+    parked_daisy_world: World, kind: FaultKind, is_retracing: bool
+):
+    """
+    Only narrowed limits last while the arm retraces; every fault acts on what follows.
+    """
+    executor = _moving_elbow(parked_daisy_world)
+    if is_retracing:
+        path = PathSinceMotionStart(
+            connections=[
+                parked_daisy_world.get_connection_by_name(name=DAiSyJoint.RIGHT_ELBOW)
+            ],
+            waypoint_spacing=0.0,
+        )
+        path.passed_positions = [np.zeros(1), np.zeros(1)]
+        statechart = Statechart(context=executor.context)
+        statechart.add_node(node=RetractAlongRememberedPath(monitor=path))
+        executor.compile(statechart=statechart)
+    fault = _injected(parked_daisy_world, kind)
+    fault.goal_tracker = GoalBeingRecovered()
+    executor.extensions.append(fault)
+
+    for _ in range(3):
+        executor.tick()
+
+    assert fault._is_applied is (kind is FaultKind.LIMIT or not is_retracing)
 
 
 # %% removing a cause

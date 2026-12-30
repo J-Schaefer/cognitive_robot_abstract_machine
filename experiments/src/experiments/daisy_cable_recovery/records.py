@@ -18,6 +18,10 @@ from cramph.composites import StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from cramph.node import StatechartNode
+from experiments.daisy_cable_recovery.exceptions import (
+    ContactDuringRecovery,
+    GoalUnreachable,
+)
 from experiments.daisy_cable_recovery.goals import DemoGoalTracker
 from experiments.daisy_cable_recovery.monitors import (
     JointsNotFollowing,
@@ -29,7 +33,11 @@ from experiments.daisy_cable_replanning.collisions import IllegalJointStateDatab
 from experiments.daisy_cable_replanning.exceptions import (
     BothHandsHoldTheCable,
     NoCollisionFreeStraightJointPath,
+    NoElbowFlipWithinJointLimits,
+    NoJointPathFound,
     NoShoulderPanTurnWithinJointLimits,
+    NoValidGoalConfiguration,
+    NoWristFlipWithinJointLimits,
 )
 from experiments.daisy_cable_replanning.replanning import MovingArm
 from experiments.daisy_cable_replanning.replanning_strategies import (
@@ -39,6 +47,7 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
 from experiments.daisy_cable_replanning.straight_joint_paths import StraightJointPath
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from krrood.exceptions import DataclassException
 from semantic_digital_twin.robots.daisy import DAiSy, DAiSyJoint, DAiSyRightArm
 from semantic_digital_twin.semantic_annotations.cable import Cable
 from typing_extensions import Self
@@ -63,7 +72,8 @@ class TrialOutcome(StrEnum):
 
     STUCK_AGAIN = "stuck again after the recovery"
     """
-    A trigger stopped a goal that no recovery was left for.
+    A trigger stopped a goal that no recovery was left for, or the recovery itself was
+    stopped, see :attr:`AttemptOutcome.RECOVERY_STOPPED`.
     """
 
     COLLISION_VIOLATION = "collision violation"
@@ -87,6 +97,11 @@ class TrialOutcome(StrEnum):
     A stage took longer than its simulated time limit.
     """
 
+    GOAL_UNREACHABLE = "goal unreachable"
+    """
+    A goal was given up because no configuration reaches it without a collision.
+    """
+
     OTHER = "other"
     """
     Any other error, see :attr:`RecoveryTrialRecord.failure`.
@@ -104,12 +119,19 @@ class TrialOutcome(StrEnum):
                 return cls.STALLED
             case MotionDidNotFinish():
                 return cls.STUCK_AGAIN
-            case MotionViolatedCollisionAvoidance():
+            case MotionViolatedCollisionAvoidance() | ContactDuringRecovery():
                 return cls.COLLISION_VIOLATION
             case NoCollisionFreeStraightJointPath():
                 return cls.RECOVERY_COLLIDES
-            case BothHandsHoldTheCable() | NoShoulderPanTurnWithinJointLimits():
+            case (
+                BothHandsHoldTheCable()
+                | NoShoulderPanTurnWithinJointLimits()
+                | NoElbowFlipWithinJointLimits()
+                | NoWristFlipWithinJointLimits()
+            ):
                 return cls.RECOVERY_REFUSED
+            case GoalUnreachable():
+                return cls.GOAL_UNREACHABLE
             case MotionExceededSimulationTimeLimit():
                 return cls.TIME_LIMIT
             case _:
@@ -548,6 +570,260 @@ class TrialMeasurements:
     """
 
 
+# %% attempts at recovering a goal
+
+
+class Strategy(StrEnum):
+    """
+    A way of recovering a goal that a trigger stopped; each one retraces the whole motion
+    first.
+    """
+
+    PAN_TURN = "pan-turn"
+    """
+    S1: half a turn of the shoulder pan, in the opposite direction if the first one
+    collides.
+    """
+
+    ELBOW_FLIP = "elbow-flip"
+    """
+    S2: the elbow bent the other way.
+    """
+
+    WRIST_FLIP = "wrist-flip"
+    """
+    S3: the second wrist joint bent the other way.
+    """
+
+    PLANNED_PATH = "planned-path"
+    """
+    S4: a path OMPL plans to a configuration reaching the goal without a collision.
+    """
+
+    RETRY = "retry"
+    """
+    S5: nothing but the retrace.
+    """
+
+
+class PathCheck(StrEnum):
+    """
+    What came out of looking for the path of a strategy.
+    """
+
+    FREE = "free"
+    """
+    The path is free of collisions.
+    """
+
+    COLLIDES = "collides"
+    """
+    Every path the strategy could take collides.
+    """
+
+    BEYOND_JOINT_LIMITS = "beyond joint limits"
+    """
+    The strategy ends too close to a joint limit or behind it.
+    """
+
+    BOTH_HANDS_ON_CABLE = "both hands on the cable"
+    """
+    The arm may not swing, since both hands hold the cable.
+    """
+
+    NO_FREE_GOAL_CONFIGURATION = "no free goal configuration"
+    """
+    Every configuration found for the goal collides.
+    """
+
+    NO_PATH_FOUND = "no path found"
+    """
+    The planner found no path in its time.
+    """
+
+    NOT_NEEDED = "not needed"
+    """
+    The strategy moves the arm along no path of its own.
+    """
+
+    NOT_LOOKED_FOR = "not looked for"
+    """
+    The attempt ended before the strategy started.
+    """
+
+    @classmethod
+    def from_refusal(cls, *, refusal: DataclassException) -> Self:
+        """
+        :param refusal: Why a path was refused.
+        """
+        match refusal:
+            case BothHandsHoldTheCable():
+                return cls.BOTH_HANDS_ON_CABLE
+            case NoValidGoalConfiguration():
+                return cls.NO_FREE_GOAL_CONFIGURATION
+            case NoJointPathFound():
+                return cls.NO_PATH_FOUND
+            case NoCollisionFreeStraightJointPath():
+                return cls.COLLIDES
+            case _:
+                return cls.BEYOND_JOINT_LIMITS
+
+
+class AttemptOutcome(StrEnum):
+    """
+    How an attempt at recovering a goal ended.
+    """
+
+    GOAL_REACHED = "goal reached"
+    """
+    The goal ran again and was reached.
+    """
+
+    STOPPED_AGAIN = "stopped again"
+    """
+    A trigger stopped the goal again.
+    """
+
+    RECOVERY_STOPPED = "recovery stopped"
+    """
+    The retrace or the strategy stalled or came too close to something, so it was
+    stopped without a contact.
+    """
+
+    CONTACT = "contact"
+    """
+    Two bodies touched that may not, in the recovery or in the goal after it.
+    """
+
+    GOAL_UNREACHABLE = "goal unreachable"
+    """
+    The goal was given up, since no configuration reaches it without a collision.
+    """
+
+    OTHER = "other"
+    """
+    The trial ended for another reason, see :attr:`RecoveryTrialRecord.outcome`.
+    """
+
+
+@dataclass(kw_only=True)
+class RecoveryAttempt:
+    """
+    One strategy tried on a goal that a trigger stopped, from the trigger until the goal
+    was reached or stopped again.
+    """
+
+    goal: str
+    """
+    The goal, see :class:`DemoGoal`.
+    """
+
+    stopped_attempt: int
+    """
+    See :attr:`TriggerRecord.attempt` of the trigger that stopped the goal.
+    """
+
+    strategy: Strategy
+    """
+    What was tried.
+    """
+
+    start_time: float
+    """
+    Simulated seconds since the trial started at which the goal was stopped.
+    """
+
+    free_goal_configurations: int
+    """
+    How many configurations, counted without full turns, reach the goal without a
+    collision.
+    """
+
+    path_check: PathCheck = PathCheck.NOT_LOOKED_FOR
+    """
+    What came out of looking for the path of the strategy.
+    """
+
+    refusal: str | None = None
+    """
+    The message of the refusal, ``None`` if the path was not refused.
+    """
+
+    chosen_goal: int | None = None
+    """
+    See :attr:`~experiments.daisy_cable_replanning.straight_joint_paths.StraightJointPath.chosen_goal`;
+    for a pan turn, 1 is the opposite direction. Unknown for a planned path.
+    """
+
+    stopped_by: MonitorSetting | None = None
+    """
+    The monitor that stopped the recovery, if one did.
+    """
+
+    outcome: AttemptOutcome = AttemptOutcome.OTHER
+    """
+    How the attempt ended.
+    """
+
+    restart_time: float | None = None
+    """
+    Simulated seconds since the trial started at which the goal ran again, ``None`` if it
+    did not.
+    """
+
+    end_time: float = 0.0
+    """
+    Simulated seconds since the trial started at which the attempt ended.
+    """
+
+    smallest_distance: ClosePair | None = None
+    """
+    The bodies of the arm that came closest over the attempt, ``None`` if none was near
+    its buffer zone.
+    """
+
+    joint_rotations: list[float] = field(default_factory=lambda: [0.0] * 6)
+    """
+    How far each joint of the arm turned over the attempt in radians, there and back
+    added up, from the shoulder pan to the third wrist joint.
+    """
+
+    further_goals_reached: int = 0
+    """
+    How many goals after this one were reached before the next trigger.
+    """
+
+    @property
+    def is_refused(self) -> bool:
+        """
+        :return: Whether the strategy had no path, so the goal ran again after the
+            retrace alone.
+        """
+        return self.refusal is not None
+
+
+@dataclass(kw_only=True)
+class TrialRecoveryAttempts:
+    """
+    Every attempt at recovering a goal of a trial.
+    """
+
+    number: int
+    """
+    See :attr:`RecoveryTrialRecord.number`.
+    """
+
+    seed: int
+    """
+    See :attr:`RecoveryTrialRecord.seed`.
+    """
+
+    attempts: list[RecoveryAttempt]
+    """
+    The attempts, in order of time.
+    """
+
+
 # %% recording
 
 
@@ -702,7 +978,10 @@ class TriggerRecorder(TickingExecutorExtension):
         """
         watching = []
         for node in executor.statechart.nodes:
-            if isinstance(node, StoppedWhenTrue):
+            # A step of a recovery is stopped as well, but moves the arm to no pose.
+            if isinstance(node, StoppedWhenTrue) and any(
+                isinstance(part, CartesianPose) for part in node.descendants
+            ):
                 watching.append(node.monitor)
             if isinstance(node, ObservedGoal):
                 watching.extend(node.monitors)

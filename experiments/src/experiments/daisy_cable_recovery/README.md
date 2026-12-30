@@ -15,7 +15,9 @@ a `notes.md` with its settings, results and open questions.
 | Preparation | demo start | Which control rate and braking time? | Pre-0 control rate | implemented |
 | | | Are runs and measurements reproducible? | Pre-1 branching | implemented |
 | | | Do the monitors detect the right thing? | Pre-2 monitors | implemented |
-| A. Strategies | trigger states, development seeds | Which strategy fixes which failure? | A1, A2, A4 | open |
+| A. Strategies | trigger states, development seeds | Which strategy fixes which failure? | A1 | implemented |
+| | | What should the second attempt be? | A2 | options implemented |
+| | | Which rules follow? | A4 | open |
 | | | What fixes `regrasp#5`? | A3 | options implemented |
 | B. Pipeline | held-out seeds | Does it choose and execute correctly? | B1 | open |
 | C. Full demo | new seeds | Does it raise the completion rate? | C1, C2 | open |
@@ -24,6 +26,7 @@ a `notes.md` with its settings, results and open questions.
 |---|---|---|---|
 | development, normal | 0–199 | `post-placement` | Pre-0, Pre-1, Pre-2, level A |
 | development, wide | 0–499 | `wide` | Pre-0, Pre-2, level A |
+| development, added for A1 | 2000–2399 | `wide` | A1, to find more wrist singularities |
 | held-out | 500–999 | `wide` | B1 |
 | final | 1000–1999 | `wide` | C1 |
 
@@ -38,6 +41,9 @@ and final seeds run once, with everything fixed.
 | `monitors.py` | the new monitors and triggers, and `TriggerObservation`, which observes without stopping |
 | `records.py` | `TriggerRecord`, `RecoveryTrialRecord`, `TrialOutcome`, and the recorder |
 | `interventions.py` | early turn, early release, release on trigger (S6), wrist angle recovery |
+| `recovery_guard.py` | what stops a retrace or a recovery that stalls or comes too close |
+| `reachability.py` | whether any configuration reaches a goal without a collision |
+| `forced_recovery.py` | trying chosen strategies on one goal, and recording what became of them |
 | `faults.py` | `FaultInjection`, `CauseRemoval` |
 | `trials.py` | `TrialSettings`, `RecoveryTrial` (one run), `RecoveryRun` (many, one database) |
 | `comparison.py` | comparing runs at their triggers |
@@ -47,6 +53,8 @@ and final seeds run once, with everything fixed.
 | `run_a3_forearm_buffer.sh` | A3, step 1: the buffer zone between each forearm and its own gripper |
 | `run_a3_pan_turn.sh` | A3, intermediate test: the pan turn with 8 and 10 mm |
 | `run_a3_release.sh` | A3, step 2: S6 on the stalls with both hands on the cable |
+| `run_a3_wrist_buffer.sh` | A3, addition: a buffer zone between the wrists and the hanger |
+| `run_a1.sh` | A1: S0 to S5 on 100 states |
 
 ## Running
 
@@ -87,10 +95,13 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, see *Releasing a hand* |
 | `--forearm-hanger-buffer 0.01` | buffer zone of both forearms to post and hanger; the grippers keep 2 mm |
 | `--forearm-gripper-buffer 0.008` | buffer zone of each forearm to the gripper of the same arm, 5 mm by default |
+| `--wrist-hanger-buffer 0.005` | buffer zone of the first wrist link and the gripper base of both arms to post and hanger |
+| `--force-recovery STRATEGY [STRATEGY]` | S1 to S5 on the goal of `--at-trigger`, one per trigger that stops it, see *Forcing a strategy* |
+| `--on-unreachable-goal recover\|stop\|retrace-and-stop` | what `--force-recovery` does if no configuration reaches the goal |
 | `--log-triggers-only` | S0: every monitor records when it fires and stops nothing; with `--release-on-trigger` it still stops the goals with both hands on the cable |
 | `--inject-fault KIND JOINT GOAL` | `hold`, `spring` or `limit` on a joint while the goal runs |
 | `--remove-cause NAME [NAME]` | at the stall, removes the limit and fault of a joint, or the buffer zone of two bodies |
-| `--at-trigger GOAL` | the goal whose stall `--remove-cause` and `--recovery wrist-angle` act on |
+| `--at-trigger GOAL` | the goal `--force-recovery`, `--remove-cause` and `--recovery wrist-angle` act on |
 | `--identifier-seed 0` | see *Reproducibility* |
 | `--task-variation wide` | the wide workcell noise of series 19 |
 | `--control-rate 80` | how often per simulated second the controller commands the arms |
@@ -206,6 +217,59 @@ opens, the moving arm retraces its motion, and the regrasp ends early:
 The simulation attaches the cable to the second hand as soon as it closed, so only the
 first case happens there. The second one needs the grip confirmation of C2.
 
+### Forcing a strategy
+
+| | `--force-recovery` | after the retrace |
+|---|---|---|
+| S0 | leave it out, with `--log-triggers-only` | nothing stops the goal |
+| S1 | `pan-turn` | half a turn of the shoulder pan towards the limit further away, or the other way if that collides |
+| S2 | `elbow-flip` | the elbow bent the other way |
+| S3 | `wrist-flip` | the second wrist joint bent the other way, with the tool where it was |
+| S4 | `planned-path` | a path OMPL plans to a configuration that reaches the goal |
+| S5 | `retry` | nothing, the goal runs again |
+
+A stall or near contact stops the goal of `--at-trigger`. The arm retraces the whole motion, the
+strategy runs along a checked path, and the goal runs again. With several strategies, each further
+trigger at the same goal runs the next one. Other recoveries, such as `--release-on-trigger`, only
+act on the goals before, and nothing recovers a goal afterwards. Each stage gets 100 s more per
+strategy before its time limit.
+
+- **A refused path** is recorded and the trial goes on: the goal runs again after the retrace, as in
+  S5. Reaching it then is not the merit of the refused strategy.
+- **Both flips** come from closed formulas (`arm_kinematics.py`), with the lengths of the arm read
+  from the model.
+- **Unreachable goal:** at the trigger, all configurations of the arm that reach the goal are computed
+  and checked for collisions. The record tells how many are free. `--on-unreachable-goal` ends the trial
+  if there is none. The tolerance of the goal is not used, so the check is a little too strict at the
+  very edge of the reach.
+
+### Watching a recovery
+
+Collision avoidance leaves the arm alone while it retraces and recovers, so Giskard reports no
+violation there. These monitors take its place:
+
+| monitor | what happens |
+|---|---|
+| no progress for `--stagnation-timeout` while every joint stands still | the recovery is stopped, the trial ends |
+| a pair comes closer than `--contact-distance` that was not at the start | the same |
+| a contact | the trial ends as a collision violation |
+
+A joint that is held back stops the path at the next waypoint, so the arm leaves the checked path by
+about the spacing of the waypoints, 0.1 rad, before it stalls.
+
+The retrace passes states 0.01 rad apart. Replaying every control cycle, as in series 18, would
+make the arm stand still for as long as the stall had lasted, which counts as a stall.
+
+> [!NOTE]
+> The retrace of S6 is not watched, so its trials stay those of A3. It has to be before B1.
+
+### Attempts
+
+`trials.sqlite` holds one `RecoveryAttempt` per strategy tried: the goal and time, the result of
+the path check, which goal configuration was chosen (1 is the opposite direction of a pan turn), how
+it ended, what stopped the recovery, the smallest distance of the arm, how far each joint turned, and
+how many further goals were reached before the next trigger.
+
 ### Diagnosis
 
 `StallDiagnosis.from_stall` names one cause per stall, the first that applies:
@@ -228,9 +292,19 @@ it. It needs only the recorded triggers, so it works on every database of this e
 
 ### Faults
 
-A fault is measured from where the joint is when its goal first starts, and is off while a
-recovery runs. `hold` stops the joint, `spring` stops it gradually within 0.3 rad (free on
+A fault is measured from where the joint is when its goal first starts, and lasts until the goal
+ends, also while it is recovered. `hold` stops the joint, `spring` stops it gradually within 0.3 rad (free on
 the way back), and `limit` puts its position limits 0.1 rad to either side.
+
+During a recovery the two groups of faults differ:
+
+| | while retracing | afterwards | known to the planner and the path checks |
+|---|---|---|---|
+| snag (`hold`, `spring`) | the joint is free, as if backing out loosened the cable guide | acts again | no |
+| joint limit (`limit`) | stays, the path lies within it | stays | yes |
+
+Before A1, faults were off during a recovery. No earlier experiment had both, except the wrist test
+of `label-causes`.
 
 The cable guide of the real robot gets tangled around the wrist late in the demo, when wrist_2
 or wrist_3 turns. Pre-2 therefore holds back `right_wrist_2_joint` in `rehang#1` and
@@ -262,3 +336,26 @@ For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instea
   to compare runs in the same trial:
   stalling at 1.5, 3 and 4.5 s with and without waiting for the joints, near contact at 1,
   2, 3, 5 and 10 mm, wrist turns of 0.05, 0.10 and 0.15 rad.
+
+## A1: which strategy fixes which failure
+
+`run_a1.sh` runs S1 to S5 on 100 states; S0 is the trial that found the state.
+
+| states | goal | from |
+|---|---|---|
+| 30 | `regrasp#2`, collision avoidance | Pre-2, 22 wide and 8 normal |
+| 10 | `rehang#0`, collision avoidance with a flipped wrist | A3 step 2, after S6 |
+| 30 | `grasp#3` and `grasp#7`, wrist singularity | Pre-2 has 17, the rest from wide seeds 2000–2399 |
+| 30 | `rehang#0` and `rehang#1`, wrist fault | Pre-2, 5 per kind and joint |
+
+- **Success** is reaching the goal without a violation. A strategy whose path was refused did not
+  succeed, even if the goal is then reached.
+- **The faults are judged on their own,** since they last and hardly any strategy can reach the goal:
+  good is a safe stop without a violation, a turn or a flip. Snags and joint limits are counted
+  separately.
+- 20 states run again with `--identifier-seed` 1 and 2, to see how often the outcome flips.
+- **Decision:** if choosing the best strategy per state gains less than 5 points over the best single
+  one, a fixed ladder is used instead of a diagnosis.
+
+A2 takes states in which the first strategy failed and tries each strategy as the second one, such as
+`--force-recovery pan-turn wrist-flip --at-trigger regrasp#2`.

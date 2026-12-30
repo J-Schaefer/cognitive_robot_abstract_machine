@@ -254,6 +254,36 @@ class NoElbowFlipWithinJointLimits(DataclassException):
         return "Lower the joint limit margin, or recover the motion in another way."
 
 
+# %% wrist flip
+
+
+@dataclass(kw_only=True)
+class NoWristFlipWithinJointLimits(DataclassException):
+    """
+    Raised when the arm cannot hold its tool where it is with the second wrist joint
+    bent the other way and every moved joint clear of its limits.
+    """
+
+    start: list[float]
+    """
+    Positions of the arm's joints the flip starts at.
+    """
+
+    joint_limit_margin: float
+    """
+    Distance in radians every moved joint has to keep from its limits.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"No wrist flip from {self.start} reaches the tool pose and keeps "
+            f"{self.joint_limit_margin:.3f} rad from the joint limits."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Lower the joint limit margin, or recover the motion in another way."
+
+
 # %% shoulder pan turn
 
 

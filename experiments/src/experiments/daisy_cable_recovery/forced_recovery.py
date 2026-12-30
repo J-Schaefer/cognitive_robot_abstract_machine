@@ -1,0 +1,515 @@
+"""
+Trying chosen strategies on one goal, one per trigger that stops it, and recording what
+became of each.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from coraplex.exceptions import MotionDidNotFinish
+from coraplex.plans.failures import MotionViolatedCollisionAvoidance
+from coraplex.plans.plan_transformation import RecoveryByInsertion
+from cramph.composites import StoppedWhenTrue
+from cramph.data_types import LifeCycleValue, ObservationStateValue
+from cramph.executor import StatechartExecutor, TickingExecutorExtension
+from cramph.failure_handling import HandledOnFailure
+from cramph.node import CancelStatechart, StatechartNode
+from experiments.daisy_cable_recovery.exceptions import (
+    ContactDuringRecovery,
+    GoalUnreachable,
+)
+from experiments.daisy_cable_recovery.goals import DemoGoalTracker
+from experiments.daisy_cable_recovery.interventions import OneGoalOnly
+from experiments.daisy_cable_recovery.reachability import (
+    GoalReachability,
+    UnreachableGoalResponse,
+)
+from experiments.daisy_cable_recovery.records import (
+    AttemptOutcome,
+    ClosePair,
+    MonitorSetting,
+    PathCheck,
+    RecoveryAttempt,
+    Strategy,
+    TriggerRecorder,
+)
+from experiments.daisy_cable_recovery.recovery_guard import RecoveryStepGuard
+from experiments.daisy_cable_replanning.elbow_flip import ElbowFlipSettings
+from experiments.daisy_cable_replanning.replanning import (
+    PathSinceMotionStart,
+    ProbedJointState,
+    RecoveryBeforeStuckMotion,
+    RefusablePath,
+    ReplannedGoal,
+    ReplanningParameters,
+    RetractAlongRememberedPath,
+)
+from experiments.daisy_cable_replanning.replanning_strategies import (
+    ElbowFlipRecovery,
+    PlannedPathRecovery,
+    Recovery,
+    ReplanningTrigger,
+    RetryRecovery,
+    ShoulderPanTurnRecovery,
+    WristFlipRecovery,
+)
+from experiments.daisy_cable_replanning.straight_joint_paths import StraightJointPath
+from krrood.patterns.called_positionally import called_positionally
+from semantic_digital_twin.collision_checking.collision_matrix import CollisionMatrix
+
+# %% recording
+
+
+@dataclass(kw_only=True)
+class RunningAttempt:
+    """
+    An attempt that has not ended yet, with what its record is filled from.
+    """
+
+    record: RecoveryAttempt
+    """
+    The record.
+    """
+
+    replanned: ReplannedGoal
+    """
+    The goal that is recovered.
+    """
+
+    path: RefusablePath | None
+    """
+    The path of the strategy, ``None`` if it has none.
+    """
+
+    guard: RecoveryStepGuard
+    """
+    What stops the retrace and the strategy.
+    """
+
+    close_pairs: CollisionMatrix
+    """
+    The pairs of the arm, each with the distance below which it is measured.
+    """
+
+    _previous_positions: np.ndarray = field(init=False)
+    """
+    Where the joints of the arm were after the previous tick.
+    """
+
+    def __post_init__(self) -> None:
+        """
+        Measure the rotation from here.
+        """
+        self._previous_positions = self._positions()
+
+    def _positions(self) -> np.ndarray:
+        """
+        :return: Where the joints of the arm are.
+        """
+        return np.array(
+            [
+                float(connection.position)
+                for connection in self.replanned.arm.active_connections
+            ]
+        )
+
+    def measure(self) -> None:
+        """
+        Add what the last tick moved, and keep the smallest distance.
+        """
+        positions = self._positions()
+        rotations = self.record.joint_rotations + np.abs(
+            positions - self._previous_positions
+        )
+        self.record.joint_rotations = rotations.tolist()
+        self._previous_positions = positions
+        world = self.replanned.world
+        contacts = ProbedJointState(
+            world=world, connections=self.replanned.arm.active_connections
+        ).contacts_closer_than_allowed(positions, self.close_pairs)
+        for contact in contacts:
+            smallest = self.record.smallest_distance
+            if smallest is not None and smallest.distance <= contact.distance:
+                continue
+            first_body, second_body = sorted(
+                (contact.body_a.name.name, contact.body_b.name.name)
+            )
+            self.record.smallest_distance = ClosePair(
+                first_body=first_body,
+                second_body=second_body,
+                distance=float(contact.distance),
+                buffer_zone_distance=world.collision_manager.get_buffer_zone_distance(
+                    body_a=contact.body_a, body_b=contact.body_b
+                ),
+            )
+
+    def finish(self, *, outcome: AttemptOutcome, time: float) -> None:
+        """
+        Fill in how the attempt ended.
+
+        :param outcome: How it ended.
+        :param time: Simulated seconds since the trial started.
+        """
+        self.record.outcome = outcome
+        self.record.end_time = time
+        self.record.stopped_by = next(
+            (
+                MonitorSetting.from_monitor(monitor=monitor)
+                for monitor in self.guard.monitors
+                if monitor.observation_state == ObservationStateValue.TRUE
+            ),
+            None,
+        )
+        if self.path is None:
+            self.record.path_check = PathCheck.NOT_NEEDED
+            return
+        if self.path.refusal is not None:
+            self.record.path_check = PathCheck.from_refusal(refusal=self.path.refusal)
+            self.record.refusal = self.path.refusal.error_message()
+            return
+        if self.path.life_cycle_state == LifeCycleValue.NOT_STARTED:
+            return
+        self.record.path_check = PathCheck.FREE
+        if isinstance(self.path, StraightJointPath):
+            self.record.chosen_goal = self.path.chosen_goal
+
+
+@dataclass(kw_only=True)
+class AttemptRecorder(TickingExecutorExtension):
+    """
+    Records every attempt of a trial.
+    """
+
+    trigger_recorder: TriggerRecorder
+    """
+    Records the triggers and the time; it has to be listed before this extension.
+    """
+
+    next_triggers: list[MonitorSetting]
+    """
+    The monitors that would stop a goal after a recovery.
+    """
+
+    close_pair_clearance: float = TriggerRecorder.close_pair_clearance
+    """
+    How far outside its buffer zone, in metres, a pair is still measured.
+    """
+
+    attempts: list[RecoveryAttempt] = field(default_factory=list, init=False)
+    """
+    The attempts so far, the running one last.
+    """
+
+    _running: RunningAttempt | None = field(default=None, init=False)
+    """
+    The attempt that has not ended yet, if any.
+    """
+
+    _later_goals: list[str] | None = field(default=None, init=False)
+    """
+    The goals that started since the last attempt reached its goal, ``None`` once a
+    trigger fired or if it did not reach it.
+    """
+
+    @property
+    def goal_tracker(self) -> DemoGoalTracker:
+        """
+        :return: What knows the running goal.
+        """
+        return self.trigger_recorder.goal_tracker
+
+    def begin(
+        self,
+        *,
+        strategy: Strategy,
+        replanned: ReplannedGoal,
+        path: RefusablePath | None,
+        guard: RecoveryStepGuard,
+        free_goal_configurations: int,
+    ) -> None:
+        """
+        Start recording an attempt, which ends the one before.
+
+        :param strategy: See :attr:`RecoveryAttempt.strategy`.
+        :param replanned: The goal that was stopped.
+        :param path: The path of the strategy, ``None`` if it has none.
+        :param guard: What stops the retrace and the strategy.
+        :param free_goal_configurations: See
+            :attr:`RecoveryAttempt.free_goal_configurations`.
+        """
+        self._finish(outcome=AttemptOutcome.STOPPED_AGAIN)
+        record = RecoveryAttempt(
+            goal=str(self.goal_tracker.active_goal),
+            stopped_attempt=self.goal_tracker.attempt,
+            strategy=strategy,
+            start_time=self.trigger_recorder.time,
+            free_goal_configurations=free_goal_configurations,
+        )
+        self.attempts.append(record)
+        self._running = RunningAttempt(
+            record=record,
+            replanned=replanned,
+            path=path,
+            guard=guard,
+            close_pairs=replanned.buffer_zone_collision_matrix(
+                parameters=guard.parameters, clearance=self.close_pair_clearance
+            ),
+        )
+
+    def after_tick(self, *, executor: StatechartExecutor) -> None:
+        """
+        Measure the running attempt and end it once its goal is reached.
+        """
+        self._count_later_goals()
+        if self._running is None:
+            return
+        self._running.measure()
+        record = self._running.record
+        goal = str(self.goal_tracker.active_goal)
+        if goal == record.goal and self.goal_tracker.attempt == record.stopped_attempt:
+            return
+        if record.restart_time is None:
+            record.restart_time = self.trigger_recorder.time
+        node = self.goal_tracker.active_node
+        if goal != record.goal:
+            self._later_goals = [goal]
+        elif node.life_cycle_state == LifeCycleValue.SUCCEEDED:
+            self._later_goals = []
+        else:
+            return
+        self._finish(outcome=AttemptOutcome.GOAL_REACHED)
+
+    def end_trial(self, *, exception: BaseException | None) -> None:
+        """
+        End the running attempt with the trial.
+
+        :param exception: The error the trial ended with, ``None`` if it completed.
+        """
+        if exception is None and self._later_goals:
+            # The last goal was reached as well.
+            self.attempts[-1].further_goals_reached = len(self._later_goals)
+        if self._running is not None:
+            self._finish(outcome=self._outcome_from(exception=exception))
+
+    def _outcome_from(self, *, exception: BaseException | None) -> AttemptOutcome:
+        """
+        :return: How the running attempt ended if the trial ended with the error.
+        """
+        match exception:
+            case None:
+                return AttemptOutcome.GOAL_REACHED
+            case ContactDuringRecovery() | MotionViolatedCollisionAvoidance():
+                return AttemptOutcome.CONTACT
+            case GoalUnreachable():
+                return AttemptOutcome.GOAL_UNREACHABLE
+            case MotionDidNotFinish():
+                if self._running.record.restart_time is None:
+                    return AttemptOutcome.RECOVERY_STOPPED
+                return AttemptOutcome.STOPPED_AGAIN
+            case _:
+                return AttemptOutcome.OTHER
+
+    def _finish(self, *, outcome: AttemptOutcome) -> None:
+        """
+        End the running attempt, if any.
+        """
+        if self._running is None:
+            return
+        self._running.finish(outcome=outcome, time=self.trigger_recorder.time)
+        self._running = None
+
+    def _count_later_goals(self) -> None:
+        """
+        Count the goals that were reached since the last attempt, until a trigger fires.
+        """
+        if self._later_goals is None:
+            return
+        attempt = self.attempts[-1]
+        goal = str(self.goal_tracker.active_goal)
+        if goal not in (attempt.goal, *self._later_goals):
+            self._later_goals.append(goal)
+        # The one that started last still runs.
+        attempt.further_goals_reached = max(0, len(self._later_goals) - 1)
+        if any(
+            trigger.monitor in self.next_triggers and trigger.time > attempt.end_time
+            for trigger in self.trigger_recorder.triggers
+        ):
+            self._later_goals = None
+
+
+# %% trying strategies
+
+
+@dataclass(kw_only=True)
+class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
+    """
+    Inserts the retrace and the next of :attr:`strategies` before the stopped goal.
+    """
+
+    steps: list[StatechartNode] = field(init=False, default_factory=list)
+    """
+    The steps inserted last, built anew each time.
+    """
+
+    strategies: list[Strategy]
+    """
+    The strategies left to try, in order.
+    """
+
+    replanned: ReplannedGoal
+    """
+    The goal that is recovered.
+    """
+
+    path: PathSinceMotionStart
+    """
+    The node remembering the way back.
+    """
+
+    forced: ForcedReplanning
+    """
+    How the goal is recovered.
+    """
+
+    def nodes_to_insert(self, *, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
+        """
+        Differs from :meth:`RecoveryBeforeStuckMotion.nodes_to_insert` in building the
+        steps for the state the goal was stopped in.
+        """
+        forced = self.forced
+        strategy = self.strategies.pop(0)
+        guard = RecoveryStepGuard(
+            replanned=self.replanned, parameters=forced.parameters
+        )
+        free_configurations = GoalReachability(
+            replanned=self.replanned, parameters=forced.parameters
+        ).free_configurations()
+        retrace = guard.guarded(
+            step=RetractAlongRememberedPath(
+                name="retrace the motion", monitor=self.path
+            )
+        )
+        path = None
+        gives_up = (
+            not free_configurations
+            and forced.unreachable_goal_response is not UnreachableGoalResponse.RECOVER
+        )
+        if gives_up:
+            self.steps = [
+                CancelStatechart(
+                    name="give up the goal",
+                    exception=GoalUnreachable(goal=str(forced.goal)),
+                )
+            ]
+        else:
+            path = forced.recovery_with(strategy=strategy).recovery_step(
+                replanned=self.replanned,
+                parameters=forced.parameters,
+                replanning_log=forced.replanning_log,
+            )
+            self.steps = []
+        if path is not None:
+            path.stays_when_refused = True
+            self.steps = [guard.guarded(step=path)]
+        if (
+            not gives_up
+            or forced.unreachable_goal_response
+            is UnreachableGoalResponse.RETRACE_AND_STOP
+        ):
+            self.steps.insert(0, retrace)
+        forced.attempt_recorder.begin(
+            strategy=strategy,
+            replanned=self.replanned,
+            path=path,
+            guard=guard,
+            free_goal_configurations=len(free_configurations),
+        )
+        return super().nodes_to_insert(plan_node=plan_node)
+
+
+@dataclass(kw_only=True)
+class ForcedReplanning(OneGoalOnly):
+    """
+    Recovers one goal with :attr:`strategies`: the first one when a trigger stops the
+    goal, the next one when it is stopped again, and nothing after the last one.
+    """
+
+    triggers: list[ReplanningTrigger]
+    """
+    The situations in which the goal gives way.
+    """
+
+    strategies: list[Strategy]
+    """
+    The strategies to try, in order.
+    """
+
+    attempt_recorder: AttemptRecorder
+    """
+    Records what became of each strategy.
+    """
+
+    unreachable_goal_response: UnreachableGoalResponse
+    """
+    What happens if no configuration reaches the goal without a collision.
+    """
+
+    retrace_spacing: float = 0.01
+    """
+    Joint difference in radians between the remembered states the arm retraces, so it
+    does not stand still again for as long as it did before it was stopped.
+    """
+
+    @called_positionally
+    def replacement_for(self, replanned: ReplannedGoal) -> HandledOnFailure:
+        path = PathSinceMotionStart(
+            name="path since motion start",
+            connections=replanned.arm.active_connections,
+            waypoint_spacing=self.retrace_spacing,
+        )
+        return HandledOnFailure(
+            name=replanned.goal.name,
+            handled_node=replanned.stopped_by(
+                monitors=[
+                    trigger.monitor(replanned=replanned, parameters=self.parameters)
+                    for trigger in self.triggers
+                ],
+                path_monitor=path,
+            ),
+            failure_handling_strategy=RecoveryByInsertion(
+                maximum_attempts=len(self.strategies),
+                transformation=InsertionOfNextStrategy(
+                    strategies=list(self.strategies),
+                    replanned=replanned,
+                    path=path,
+                    forced=self,
+                ),
+            ),
+        )
+
+    @staticmethod
+    def recovery_with(*, strategy: Strategy) -> Recovery:
+        """
+        :param strategy: The strategy to try.
+        :return: What it does after the retrace, along a path checked for collisions.
+        """
+        margin = ElbowFlipSettings.joint_limit_margin
+        match strategy:
+            case Strategy.PAN_TURN:
+                return ShoulderPanTurnRecovery(
+                    avoids_collisions=False, tries_opposite_direction=True
+                )
+            case Strategy.ELBOW_FLIP:
+                return ElbowFlipRecovery(
+                    avoids_collisions=False, joint_limit_margin=margin
+                )
+            case Strategy.WRIST_FLIP:
+                return WristFlipRecovery(
+                    avoids_collisions=False, joint_limit_margin=margin
+                )
+            case Strategy.PLANNED_PATH:
+                return PlannedPathRecovery(avoids_collisions=False)
+            case Strategy.RETRY:
+                return RetryRecovery()

@@ -51,6 +51,7 @@ from giskardpy.motion_statechart.tasks.joint_tasks import (
     JointWaypointPath,
 )
 from krrood.adapters.json_serializer import to_json
+from krrood.exceptions import DataclassException
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from ompl import base as ompl_base
 from ompl import geometric as ompl_geometric
@@ -466,12 +467,24 @@ class JointSpacePlanner:
     def plan(self, goals: list[np.ndarray]) -> list[np.ndarray]:
         """
         :param goals: Alternative positions of the arm's joints at the goal.
-        :return: Waypoints from their current positions to the nearest goal a path is
-            found to, no further apart than
-            :attr:`ReplanningParameters.waypoint_spacing`.
+        :return: The waypoints :meth:`search` finds.
         :raises NoValidGoalConfiguration: If every goal is in collision or too close to
             an illegal configuration.
         :raises NoJointPathFound: If no path to any valid goal is found.
+        """
+        found = self.search(goals=goals)
+        if isinstance(found, DataclassException):
+            raise found
+        return found
+
+    def search(
+        self, *, goals: list[np.ndarray]
+    ) -> list[np.ndarray] | NoValidGoalConfiguration | NoJointPathFound:
+        """
+        :param goals: Alternative positions of the arm's joints at the goal.
+        :return: Waypoints from their current positions to the nearest goal a path is
+            found to, no further apart than
+            :attr:`ReplanningParameters.waypoint_spacing`, or why there is no path.
         """
         connections = self.arm.active_connections
         collision_matrix = self.collision_matrix()
@@ -502,7 +515,7 @@ class JointSpacePlanner:
                 key=lambda goal: np.max(np.abs(goal - start)),
             )
             if not reachable_goals:
-                raise NoValidGoalConfiguration(
+                return NoValidGoalConfiguration(
                     start=start.tolist(),
                     rejected_goals=[
                         RejectedGoalConfiguration(
@@ -522,7 +535,7 @@ class JointSpacePlanner:
                 waypoints = self._solve(space, is_valid, start, goal)
                 if waypoints is not None:
                     return waypoints
-        raise NoJointPathFound(
+        return NoJointPathFound(
             start=start.tolist(),
             goals=[goal.tolist() for goal in reachable_goals],
             planning_time=self.parameters.planning_time,
@@ -677,11 +690,52 @@ class ReplanningLog:
             log.write(json.dumps(to_json(event)) + "\n")
 
 
+# %% paths that may be refused
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class RefusablePath(JointWaypointPath, ABC):
+    """
+    A path of an arm that is looked for once it starts and refused if none is allowed.
+    """
+
+    stays_when_refused: bool = False
+    """
+    Whether the arm stays where it is if the path is refused, so the plan goes on,
+    rather than ending the plan with the refusal.
+    """
+
+    refusal: DataclassException | None = field(init=False, default=None)
+    """
+    Why the path was refused, ``None`` if it was not or did not start yet.
+    """
+
+    @abstractmethod
+    def find_waypoints(self) -> list[np.ndarray] | DataclassException:
+        """
+        :return: The waypoints of the path, see :meth:`plan_waypoints`, or why there is
+            none.
+        """
+
+    def plan_waypoints(self) -> list[np.ndarray]:
+        """
+        :raises DataclassException: If the path is refused, unless
+            :attr:`stays_when_refused`.
+        """
+        found = self.find_waypoints()
+        if not isinstance(found, DataclassException):
+            return found
+        if not self.stays_when_refused:
+            raise found
+        self.refusal = found
+        return [np.array([connection.position for connection in self.connections])]
+
+
 # %% planned path
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class PlannedJointPathToPose(JointWaypointPath):
+class PlannedJointPathToPose(RefusablePath):
     """
     Moves an arm along a path planned, once it starts, from where the arm is to a joint
     configuration that puts its tool frame at a goal pose.
@@ -707,11 +761,12 @@ class PlannedJointPathToPose(JointWaypointPath):
     Where the planned path is recorded.
     """
 
-    def plan_waypoints(self) -> list[np.ndarray]:
+    def find_waypoints(self) -> list[np.ndarray] | DataclassException:
         goals = self.goal_sampler.configurations_reaching(pose=self.goal_pose)
-        waypoints = self.planner.plan(goals)
-        self.replanning_log.record(waypoints)
-        return waypoints
+        found = self.planner.search(goals=goals)
+        if not isinstance(found, DataclassException):
+            self.replanning_log.record(found)
+        return found
 
 
 # %% retracting
@@ -974,6 +1029,28 @@ class ReplannedGoal(MovingArm):
     """
     A copy of the goal, not yet part of a statechart.
     """
+
+    def stopped_by(
+        self, *, monitors: list[StatechartNode], path_monitor: StatechartNode | None
+    ) -> StatechartNode:
+        """
+        :param monitors: The nodes that stop the goal once they observe True.
+        :param path_monitor: The node remembering the way back while the goal runs, if
+            any.
+        :return: The goal, running next to all of them.
+        """
+        monitored_goal = self.goal
+        if path_monitor is not None:
+            monitored_goal = Parallel(
+                name=f"{self.goal.name} remembering its path",
+                nodes=[self.goal, path_monitor],
+                minimum_success=1,
+            )
+        for monitor in monitors:
+            monitored_goal = StoppedWhenTrue(
+                monitor=monitor, monitored_node=monitored_goal
+            )
+        return monitored_goal
 
 
 @dataclass(kw_only=True)

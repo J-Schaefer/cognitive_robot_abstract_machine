@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from math import pi
 
+from cramph.data_types import LifeCycleValue
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_recovery.records import (
@@ -18,6 +19,7 @@ from experiments.daisy_cable_recovery.records import (
     MonitorSetting,
     TriggerRecorder,
 )
+from experiments.daisy_cable_replanning.replanning import RetractAlongRememberedPath
 from giskardpy.motion_control import MotionControl
 from semantic_digital_twin.collision_checking.collision_rules import (
     AvoidCollisionBetweenGroups,
@@ -58,7 +60,11 @@ class ControllerChange(TickingExecutorExtension, ABC):
 @dataclass(kw_only=True)
 class FaultInjection(ControllerChange):
     """
-    Applies an :class:`InjectedFault`, taking back part of what the commands moved.
+    Applies an :class:`InjectedFault`, taking back part of what the commands moved, from
+    the first start of its goal until the goal ends, also while the goal is recovered.
+
+    A joint that is held back moves freely while the arm retraces its motion. Narrowed
+    limits stay, so whatever plans a recovery knows of them.
     """
 
     fault: InjectedFault
@@ -119,10 +125,7 @@ class FaultInjection(ControllerChange):
         Start and end the fault with its goal, and take back what the joint moved too
         far while it lasts.
         """
-        applies = not self.is_removed and self.goal_tracker.is_running(
-            goal=DemoGoal.from_text(text=self.fault.goal)
-        )
-        if not applies:
+        if self.is_removed or not self._lasts(executor=executor):
             self._end(executor=executor)
             return
         if not self._is_applied:
@@ -130,6 +133,21 @@ class FaultInjection(ControllerChange):
             return
         self._hold_back()
         self._previous_position = self.connection.position
+
+    def _lasts(self, *, executor: StatechartExecutor) -> bool:
+        """
+        :return: Whether the fault is in effect after the latest tick.
+        """
+        goal = DemoGoal.from_text(text=self.fault.goal)
+        if self.goal_tracker.is_running(goal=goal):
+            return True
+        if not self.goal_tracker.is_being_recovered(goal=goal):
+            return False
+        return self.fault.kind is FaultKind.LIMIT or not any(
+            isinstance(node, RetractAlongRememberedPath)
+            and node.life_cycle_state == LifeCycleValue.RUNNING
+            for node in executor.statechart.nodes
+        )
 
     def after_run(self, *, executor: StatechartExecutor) -> None:
         """

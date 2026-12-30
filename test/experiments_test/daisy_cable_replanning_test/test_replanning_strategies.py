@@ -40,6 +40,7 @@ from experiments.daisy_cable_replanning.replanning import (
     ReplannedGoal,
     ReplanningLog,
     ReplanningParameters,
+    RetractAlongRememberedPath,
 )
 from experiments.daisy_cable_replanning.replanning_strategies import (
     ArmNearContact,
@@ -47,6 +48,7 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
     NearContact,
     PlannedPathRecovery,
     RetractTarget,
+    RetryRecovery,
     RetractToLastSafeJointState,
     ShoulderPanTurnRecovery,
     StalledClearOfCollisions,
@@ -193,6 +195,50 @@ def test_turn_past_both_limits_is_refused(parked_daisy_world: World, tmp_path: P
 
     with pytest.raises(NoShoulderPanTurnWithinJointLimits):
         path.plan_waypoints()
+
+
+def test_the_opposite_turn_is_offered_second_and_only_with_room_for_it(
+    parked_daisy_world: World, tmp_path: Path
+):
+    """
+    A pan joint within half a turn of zero can turn either way, one further out cannot.
+    """
+    path = _turn_path(parked_daisy_world, tmp_path)
+    path.tries_opposite_direction = True
+    start = np.zeros(len(path.connections))
+
+    start[0] = 1.2
+    turns = [goal[0] - start[0] for goal in path.goal_configurations(start=start)]
+    start[0] = pi + 0.1
+    turns_far_out = [
+        goal[0] - start[0] for goal in path.goal_configurations(start=start)
+    ]
+
+    assert turns == pytest.approx([-pi, pi])
+    assert turns_far_out == pytest.approx([-pi])
+
+
+def test_a_refused_path_leaves_the_arm_where_it_is_if_asked(
+    parked_daisy_world: World, tmp_path: Path
+):
+    """
+    The refusal is kept, and the only waypoint is where the arm is.
+    """
+    limits = _robot(parked_daisy_world).right_arm.active_connections[0].dof.limits
+    path = _turn_path(
+        parked_daisy_world,
+        tmp_path,
+        turn_angle=limits.upper.position - limits.lower.position,
+    )
+    path.stays_when_refused = True
+
+    (waypoint,) = path.plan_waypoints()
+
+    assert waypoint == pytest.approx(
+        [connection.position for connection in path.connections]
+    )
+    assert type(path.refusal) is NoShoulderPanTurnWithinJointLimits
+    assert path.chosen_goal is None
 
 
 # %% near contact
@@ -454,6 +500,27 @@ def test_stalling_or_contact_retraces_the_motion_and_turns_the_shoulder_pan(
         assert turn_path.checks_collisions
 
 
+def test_a_retry_only_retraces(parked_daisy_world: World, tmp_path: Path):
+    """
+    The recovery without a motion leaves the retrace as the only step.
+    """
+    parameters = ReplanningParameters()
+    plan = _prepared_plan(
+        parked_daisy_world,
+        ComposedReplanning(
+            parameters=parameters,
+            replanning_log=_log(tmp_path),
+            triggers=[Stalling()],
+            retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
+            recovery=RetryRecovery(),
+        ),
+    )
+
+    (handled,) = plan.nodes
+    (retrace,) = handled.failure_handling_strategy.transformation.steps
+    assert any(type(node) is RetractAlongRememberedPath for node in retrace.nodes)
+
+
 def test_a_strategy_without_trigger_is_refused(tmp_path: Path):
     """
     A strategy without a trigger is refused when it is composed.
@@ -495,7 +562,10 @@ def test_trial_command_line_carries_contact_and_shoulder_pan_turn(
     """
     The trial's command line carries the contact trigger and the turn settings.
     """
-    settings = ShoulderPanTurnSettings(avoids_collisions=avoids_collisions)
+    settings = ShoulderPanTurnSettings(
+        avoids_collisions=avoids_collisions,
+        tries_opposite_direction=not avoids_collisions,
+    )
     parameters = ReplanningParameters(contact_trigger_distance=0.002)
     trial = CableDemoTrial(
         number=0,

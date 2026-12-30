@@ -11,7 +11,7 @@ from experiments.daisy_cable_recovery.command_line import (
 )
 from experiments.daisy_cable_recovery.exceptions import IncompatibleTrialOptions
 from experiments.daisy_cable_recovery.goals import DemoGoal
-from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault
+from experiments.daisy_cable_recovery.records import FaultKind, InjectedFault, Strategy
 from experiments.daisy_cable_recovery.trials import (
     RecoveryKind,
     TrialOption,
@@ -61,6 +61,7 @@ def test_options_describe_the_settings_of_a_trial():
         [TrialOption.REMOVE_CAUSE, "right_elbow_joint"],
         [TrialOption.RECOVERY, RecoveryKind.WRIST_ANGLE],
         ["--early-release", "--release-on-trigger"],
+        [TrialOption.FORCE_RECOVERY, Strategy.RETRY],
         [TrialOption.LOG_TRIGGERS_ONLY, TrialOption.REMOVE_CAUSE, "a", "b", "c"],
     ],
 )
@@ -70,6 +71,28 @@ def test_contradicting_options_are_refused(options: list[str]):
     """
     with pytest.raises(IncompatibleTrialOptions):
         trial_settings(options)
+
+
+def test_a_forced_recovery_takes_one_strategy_per_attempt():
+    """
+    The strategies keep their order, next to the triggers that are only logged.
+    """
+    settings = trial_settings(
+        [
+            TrialOption.LOG_TRIGGERS_ONLY,
+            TrialOption.FORCE_RECOVERY,
+            Strategy.PAN_TURN,
+            Strategy.RETRY,
+            TrialOption.AT_TRIGGER,
+            "rehang#1",
+        ]
+    )
+
+    assert settings == TrialSettings(
+        logs_triggers_only=True,
+        forced_recoveries=[Strategy.PAN_TURN, Strategy.RETRY],
+        trigger_goal=DemoGoal(stage="rehang", index=1),
+    )
 
 
 # %% control settings

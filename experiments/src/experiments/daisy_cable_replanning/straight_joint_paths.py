@@ -6,7 +6,7 @@ configuration chosen once the recovery starts.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 
 import numpy as np
@@ -19,10 +19,11 @@ from experiments.daisy_cable_replanning.exceptions import (
 from experiments.daisy_cable_replanning.replanning import (
     MovingArm,
     ProbedJointState,
+    RefusablePath,
     ReplanningLog,
     ReplanningParameters,
 )
-from giskardpy.motion_statechart.tasks.joint_tasks import JointWaypointPath
+from krrood.exceptions import DataclassException
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.robot_parts import EndEffector
 
@@ -30,7 +31,7 @@ from semantic_digital_twin.robots.robot_parts import EndEffector
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class StraightJointPath(JointWaypointPath, ABC):
+class StraightJointPath(RefusablePath, ABC):
     """
     Moves an arm in a straight line in joint space, from where it is when it starts, to
     the nearest of its subclass's goal configurations, whose line is free of collisions
@@ -58,27 +59,37 @@ class StraightJointPath(JointWaypointPath, ABC):
     the check, the line to the nearest goal configuration is taken.
     """
 
+    chosen_goal: int | None = field(init=False, default=None)
+    """
+    The place of the configuration the arm moves to in :meth:`goal_configurations`,
+    ``None`` if the path was refused or did not start yet.
+    """
+
     @abstractmethod
-    def goal_configurations(self, *, start: np.ndarray) -> list[np.ndarray]:
+    def goal_configurations(
+        self, *, start: np.ndarray
+    ) -> list[np.ndarray] | DataclassException:
         """
         :param start: Positions of :attr:`connections` the path starts at.
-        :return: The configurations the path may end in, the preferred one first; at
-            least one.
+        :return: The configurations the path may end in, the preferred one first, or why
+            there is none.
         """
 
-    def plan_waypoints(self) -> list[np.ndarray]:
+    def find_waypoints(self) -> list[np.ndarray] | DataclassException:
         """
-        :raises BothHandsHoldTheCable: If both grippers are closed.
-        :raises NoCollisionFreeStraightJointPath: If :attr:`checks_collisions` and the
-            line to every goal configuration brings two bodies closer than the collision
-            margin.
+        Differs from :meth:`RefusablePath.find_waypoints` in refusing the path if both
+        grippers are closed, or if :attr:`checks_collisions` and the line to every goal
+        configuration brings two bodies closer than the collision margin.
         """
         arms = self.moving_arm.robot.all_arms
         if all(self.is_closed(end_effector=arm.end_effector) for arm in arms):
-            raise BothHandsHoldTheCable(arm=self.moving_arm.arm.name.name)
+            return BothHandsHoldTheCable(arm=self.moving_arm.arm.name.name)
         start = np.array([connection.position for connection in self.connections])
         candidates = self.goal_configurations(start=start)
+        if isinstance(candidates, DataclassException):
+            return candidates
         if not self.checks_collisions:
+            self.chosen_goal = 0
             return self._recorded_line(start=start, goal=candidates[0])
         collision_matrix = self.moving_arm.path_planner(
             self.parameters,
@@ -90,7 +101,7 @@ class StraightJointPath(JointWaypointPath, ABC):
         with ProbedJointState(
             world=self.moving_arm.world, connections=self.connections
         ) as probe:
-            for candidate in candidates:
+            for index, candidate in enumerate(candidates):
                 contacts = next(
                     (
                         (state, contacts)
@@ -108,6 +119,7 @@ class StraightJointPath(JointWaypointPath, ABC):
                     None,
                 )
                 if contacts is None:
+                    self.chosen_goal = index
                     return self._recorded_line(start=start, goal=candidate)
                 state, pairs = contacts
                 collisions.append(
@@ -117,7 +129,7 @@ class StraightJointPath(JointWaypointPath, ABC):
                         contacts=pairs,
                     )
                 )
-        raise NoCollisionFreeStraightJointPath(
+        return NoCollisionFreeStraightJointPath(
             recovery=self.name, start=start.tolist(), collisions=collisions
         )
 

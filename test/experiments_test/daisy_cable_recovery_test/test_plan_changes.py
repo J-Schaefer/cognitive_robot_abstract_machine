@@ -56,7 +56,7 @@ def goal_tracker() -> DemoGoalTracker:
     A tracker about to number the goals of the regrasp.
     """
     tracker = DemoGoalTracker()
-    tracker.begin_stage("regrasp")
+    tracker.begin_stage(stage="regrasp")
     return tracker
 
 
@@ -251,6 +251,13 @@ def test_observing_leaves_the_goals_a_release_recovers_to_it(
     Goals 5 to 10 are recovered, the pose goals before them are only observed.
     """
     parameters = ReplanningParameters()
+    release = ReleasingReplanning(
+        parameters=parameters,
+        replanning_log=replanning_log,
+        triggers=[NearContact()],
+        cable=daisy_workcell.cable,
+        decision=ReleaseDecision(),
+    )
     action = _regrasp(
         daisy_workcell,
         [
@@ -260,15 +267,9 @@ def test_observing_leaves_the_goals_a_release_recovers_to_it(
                 observed_triggers=TriggerObservation.every_trigger(
                     parameters=parameters
                 ),
-                leaves_out_shared_cable_goals=True,
+                left_to=[release],
             ),
-            ReleasingReplanning(
-                parameters=parameters,
-                replanning_log=replanning_log,
-                triggers=[NearContact()],
-                cable=daisy_workcell.cable,
-                decision=ReleaseDecision(),
-            ),
+            release,
         ],
     )
     goals = DemoGoalTracker.numbered_goals(statechart=action.statechart)

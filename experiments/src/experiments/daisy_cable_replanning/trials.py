@@ -144,6 +144,7 @@ class TrialOption(StrEnum):
     JOINT_LIMIT_MARGIN = "--joint-limit-margin"
     SHOULDER_PAN_TURN = "--shoulder-pan-turn"
     TURN_WITH_COLLISION_AVOIDANCE = "--turn-with-collision-avoidance"
+    TURN_OPPOSITE_IF_REFUSED = "--turn-opposite-if-refused"
     FLIP_WITH_COLLISION_AVOIDANCE = "--flip-with-collision-avoidance"
     ON_STALL_CLEAR_OF_COLLISIONS = "--on-stall-clear-of-collisions"
     STALL_WAITS_FOR_JOINTS = "--stall-waits-for-joints"
@@ -523,6 +524,8 @@ class CableDemoTrial:
             arguments.append(TrialOption.SHOULDER_PAN_TURN)
             if self.shoulder_pan_turn.avoids_collisions:
                 arguments.append(TrialOption.TURN_WITH_COLLISION_AVOIDANCE)
+            if self.shoulder_pan_turn.tries_opposite_direction:
+                arguments.append(TrialOption.TURN_OPPOSITE_IF_REFUSED)
         if self.replanning_parameters.stall_watched_joints is not None:
             arguments += [
                 TrialOption.STALL_WAITS_FOR_JOINTS,
@@ -638,7 +641,7 @@ class CableDemoTrial:
                     )
                 )
             for stage in demo.CableDemoStage:
-                motion_tracker.begin_stage(stage)
+                motion_tracker.begin_stage(stage=stage)
                 trial_recorder.begin_plan(name=str(stage))
                 executor = KinematicallySimulatedPlanExecutor(
                     context=StatechartContext.with_extensions(
@@ -803,7 +806,10 @@ class CableDemoTrial:
             )
         if self.shoulder_pan_turn is not None:
             return ShoulderPanTurnRecovery(
-                avoids_collisions=self.shoulder_pan_turn.avoids_collisions
+                avoids_collisions=self.shoulder_pan_turn.avoids_collisions,
+                tries_opposite_direction=(
+                    self.shoulder_pan_turn.tries_opposite_direction
+                ),
             )
         return PlannedPathRecovery(avoids_collisions=False)
 

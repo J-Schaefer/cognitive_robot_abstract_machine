@@ -36,24 +36,32 @@ from experiments.daisy_cable_recovery.faults import (
     JointCause,
     SuspectedCause,
 )
+from experiments.daisy_cable_recovery.forced_recovery import (
+    AttemptRecorder,
+    ForcedReplanning,
+)
 from experiments.daisy_cable_recovery.goals import DemoGoal, DemoGoalTracker
 from experiments.daisy_cable_recovery.interventions import (
     AfterRelease,
-    ReleaseDecision,
+    EarlierGoalsOnly,
     EarlyShoulderPanTurn,
+    ReleaseDecision,
     ReleaseAfterHandover,
     ReleasingReplanning,
     ReplanningOfOneGoal,
     WristAngleRecovery,
 )
 from experiments.daisy_cable_recovery.monitors import TriggerObservation
+from experiments.daisy_cable_recovery.reachability import UnreachableGoalResponse
 from experiments.daisy_cable_recovery.records import (
     InjectedFault,
     MonitorKind,
     MonitorSetting,
     RecoveryTrialRecord,
+    Strategy,
     TrialMeasurements,
     TrialOutcome,
+    TrialRecoveryAttempts,
     TriggerRecorder,
 )
 from experiments.daisy_cable_replanning.cable_demo import DemoScript
@@ -64,6 +72,7 @@ from experiments.daisy_cable_replanning.collisions import (
 from experiments.daisy_cable_replanning.replanning import (
     ReplanningLog,
     ReplanningParameters,
+    ReplanningTransformation,
     StallWatchedJoints,
 )
 from experiments.daisy_cable_replanning.replanning_strategies import (
@@ -136,6 +145,11 @@ class Command(StrEnum):
     Repeat every stalled trial of a run once per suspected cause, without that cause.
     """
 
+    LIST_STALLS = "list-stalls"
+    """
+    Print the seeds of the trials that stalled in a goal for a cause.
+    """
+
     EVALUATE_MONITORS = "evaluate-monitors"
     """
     Count the false alarms and missed failures of every monitor of a run.
@@ -158,6 +172,9 @@ class TrialOption(StrEnum):
     AT_TRIGGER = "--at-trigger"
     CONTROL_RATE = "--control-rate"
     BRAKING_TIME = "--braking-time"
+    FORCE_RECOVERY = "--force-recovery"
+    IDENTIFIER_SEED = "--identifier-seed"
+    ON_UNREACHABLE_GOAL = "--on-unreachable-goal"
 
 
 # %% reproducible identifiers
@@ -179,6 +196,17 @@ def reproducible_identifiers(*, seed: int) -> Iterator[None]:
 
 
 # %% settings
+
+
+class WristLinkNearHanger(StrEnum):
+    """
+    Names of the links next to the forearms that touched the hanger at ``regrasp#5``.
+    """
+
+    LEFT_WRIST_1 = "left_wrist_1_link"
+    RIGHT_WRIST_1 = "right_wrist_1_link"
+    LEFT_GRIPPER_BASE = DAiSyLink.LEFT_GRIPPER_BASE.value
+    RIGHT_GRIPPER_BASE = DAiSyLink.RIGHT_GRIPPER_BASE.value
 
 
 class RecoveryKind(StrEnum):
@@ -301,11 +329,42 @@ class TrialSettings:
     every 0.25 simulated seconds.
     """
 
+    wrist_hanger_buffer: float | None = None
+    """
+    Distance in metres collision avoidance keeps the first wrist link and the gripper
+    base of both arms from the post and the hanger; ``None`` for the distance of the
+    demo.
+    """
+
+    forced_recoveries: list[Strategy] = field(default_factory=list)
+    """
+    The strategies tried on :attr:`trigger_goal`, one per trigger that stops it. Any other
+    recovery then only acts on the goals before.
+    """
+
+    unreachable_goal_response: UnreachableGoalResponse = UnreachableGoalResponse.RECOVER
+    """
+    What happens if no configuration reaches the goal of :attr:`forced_recoveries`.
+    """
+
     trigger_goal: DemoGoal | None = None
     """
     The goal whose stall removes the cause or is recovered by
-    :attr:`RecoveryKind.WRIST_ANGLE`; ``None`` for the first one that stalls.
+    :attr:`forced_recoveries` or :attr:`RecoveryKind.WRIST_ANGLE`; ``None`` for the first
+    one that stalls.
     """
+
+    @property
+    def stopping_monitors(self) -> list[MonitorSetting]:
+        """
+        :return: The settings of the triggers that stop a goal to recover it.
+        """
+        return [
+            self.stall,
+            MonitorSetting(
+                kind=MonitorKind.NEAR_CONTACT, threshold=self.contact_distance
+            ),
+        ]
 
     @property
     def recorded_ticks_per_sample(self) -> int:
@@ -364,6 +423,25 @@ class StageExecutor(KinematicallySimulatedPlanExecutor):
     See :attr:`TrialSettings.braking_time`.
     """
 
+    recoveries: int
+    """
+    How many forced strategies the stage may have to run at most.
+    """
+
+    time_per_recovery: timedelta = timedelta(seconds=100)
+    """
+    Simulated time added to the limit of the stage for each of :attr:`recoveries`; a
+    strategy and the goal after it took up to 60 s.
+    """
+
+    def _count_simulation_time_limit(self) -> None:
+        """
+        Differs from :meth:`SimulatedPlanExecutor._count_simulation_time_limit` in adding
+        the time of the recoveries, which the actions of the plan do not account for.
+        """
+        super()._count_simulation_time_limit()
+        self.simulation_time_limit += self.recoveries * self.time_per_recovery
+
     def create_qp_controller_config(self) -> QPControllerConfig:
         """
         Differs from :meth:`KinematicallySimulatedPlanExecutor.create_qp_controller_config`
@@ -402,6 +480,13 @@ class RecoveryTrialFiles(TrialFiles):
         :return: The JSON encoded :class:`TrialMeasurements` of the trial.
         """
         return self.directory / f"trial_{self.number:03d}.measurements.json"
+
+    @property
+    def attempts(self) -> Path:
+        """
+        :return: The JSON encoded :class:`TrialRecoveryAttempts` of the trial.
+        """
+        return self.directory / f"trial_{self.number:03d}.attempts.json"
 
 
 @dataclass(kw_only=True)
@@ -453,6 +538,7 @@ class RecoveryTrial:
             self.files.recording,
             self.files.record,
             self.files.measurements,
+            self.files.attempts,
         ):
             log.unlink(missing_ok=True)
         # OMPL draws from one generator per process, seeded once before any planner.
@@ -492,20 +578,24 @@ class RecoveryTrial:
         trigger_recorder = TriggerRecorder(
             robot=robot, cable=workcell.cable, goal_tracker=goal_tracker
         )
+        attempt_recorder = AttemptRecorder(
+            trigger_recorder=trigger_recorder,
+            next_triggers=self.settings.stopping_monitors,
+        )
         controller_changes = self._controller_changes(
             world=world, trigger_recorder=trigger_recorder
         )
         decision = ReleaseDecision()
         handovers = 0
         transformations = self._plan_transformations(
-            goal_tracker=goal_tracker, workcell=workcell, decision=decision
+            attempt_recorder=attempt_recorder, workcell=workcell, decision=decision
         )
         with ExitStack() as stack:
             # Pushed, so the record also learns of the error a stage failed with.
             stack.push(
                 lambda exception_type, exception, traceback: self._write_results(
                     exception=exception,
-                    trigger_recorder=trigger_recorder,
+                    attempt_recorder=attempt_recorder,
                     trial_recorder=trial_recorder,
                     elapsed_time=perf_counter() - start_time,
                     layout=layout,
@@ -516,12 +606,13 @@ class RecoveryTrial:
             while stages:
                 stage = stages.pop(0)
                 decision.after_release = None
-                goal_tracker.begin_stage(stage)
+                goal_tracker.begin_stage(stage=stage)
                 trial_recorder.begin_plan(name=str(stage))
                 executor = StageExecutor(
                     decision=decision,
                     control_rate=self.settings.control_rate,
                     braking_time=self.settings.braking_time,
+                    recoveries=len(self.settings.forced_recoveries),
                     context=StatechartContext.with_extensions(
                         world=world,
                         extensions=[
@@ -538,7 +629,12 @@ class RecoveryTrial:
                             arm=arm
                         )
                     ],
-                    extensions=[goal_tracker, trigger_recorder, trial_recorder],
+                    extensions=[
+                        goal_tracker,
+                        trigger_recorder,
+                        attempt_recorder,
+                        trial_recorder,
+                    ],
                 )
                 # Behind the motion control the executor added itself.
                 executor.extensions.extend(controller_changes)
@@ -557,23 +653,29 @@ class RecoveryTrial:
         self, *, world: World, demo: ModuleType, workcell: CableWorkcell
     ) -> None:
         """
-        Set the buffer zones of the forearms the settings name: to the post and the
-        hanger, leaving the one of the grippers as the demo sets it, and to the gripper
-        of the same arm.
+        Set the buffer zones the settings name: of the forearms and of the wrists to the
+        post and the hanger, leaving the one of the fingers as the demo sets it, and of
+        the forearms to the gripper of the same arm.
         """
-        rules = []
-        if self.settings.forearm_hanger_buffer is not None:
-            (post,) = world.get_bodies_by_name(
-                name=demo.CableWorkcellMesh.CABLE_POST.body_name
+        (post,) = world.get_bodies_by_name(
+            name=demo.CableWorkcellMesh.CABLE_POST.body_name
+        )
+        rules = [
+            self._buffer_rule(
+                world=world,
+                distance=distance,
+                links=links,
+                others=[post, workcell.hanger],
             )
-            rules.append(
-                self._buffer_rule(
-                    world=world,
-                    distance=self.settings.forearm_hanger_buffer,
-                    links=[DAiSyLink.LEFT_FOREARM, DAiSyLink.RIGHT_FOREARM],
-                    others=[post, workcell.hanger],
-                )
+            for distance, links in (
+                (
+                    self.settings.forearm_hanger_buffer,
+                    [DAiSyLink.LEFT_FOREARM, DAiSyLink.RIGHT_FOREARM],
+                ),
+                (self.settings.wrist_hanger_buffer, list(WristLinkNearHanger)),
             )
+            if distance is not None
+        ]
         if self.settings.forearm_gripper_buffer is not None:
             rules += [
                 self._buffer_rule(
@@ -595,7 +697,7 @@ class RecoveryTrial:
 
     @staticmethod
     def _buffer_rule(
-        *, world: World, distance: float, links: list[DAiSyLink], others: list[Body]
+        *, world: World, distance: float, links: list[StrEnum], others: list[Body]
     ) -> AvoidCollisionBetweenGroups:
         """
         :param distance: The buffer zone distance in metres.
@@ -633,7 +735,7 @@ class RecoveryTrial:
     def _plan_transformations(
         self,
         *,
-        goal_tracker: DemoGoalTracker,
+        attempt_recorder: AttemptRecorder,
         workcell: CableWorkcell,
         decision: ReleaseDecision,
     ) -> list[PlanTransformation]:
@@ -643,6 +745,7 @@ class RecoveryTrial:
         """
         settings = self.settings
         parameters = settings.replanning_parameters
+        goal_tracker = attempt_recorder.goal_tracker
         replanning_log = ReplanningLog(
             path=self.files.replanning, trial=self.number, motion_tracker=goal_tracker
         )
@@ -658,6 +761,12 @@ class RecoveryTrial:
                     goal_tracker=goal_tracker,
                 )
             )
+        recoveries = self._recoveries(
+            attempt_recorder=attempt_recorder,
+            workcell=workcell,
+            decision=decision,
+            replanning_log=replanning_log,
+        )
         if settings.logs_triggers_only:
             transformations.append(
                 TriggerObservation(
@@ -666,11 +775,28 @@ class RecoveryTrial:
                     observed_triggers=TriggerObservation.every_trigger(
                         parameters=parameters
                     ),
-                    leaves_out_shared_cable_goals=settings.releases_on_trigger,
+                    left_to=recoveries,
                 )
             )
+        return [*transformations, *recoveries]
+
+    def _recoveries(
+        self,
+        *,
+        attempt_recorder: AttemptRecorder,
+        workcell: CableWorkcell,
+        decision: ReleaseDecision,
+        replanning_log: ReplanningLog,
+    ) -> list[PlanTransformation]:
+        """
+        :return: What recovers the goals a trigger stops, as the settings ask for.
+        """
+        settings = self.settings
+        parameters = settings.replanning_parameters
+        goal_tracker = attempt_recorder.goal_tracker
+        recoveries: list[ReplanningTransformation] = []
         if settings.recovery is RecoveryKind.WRIST_ANGLE:
-            transformations.append(
+            recoveries.append(
                 ReplanningOfOneGoal(
                     parameters=parameters,
                     replanning_log=replanning_log,
@@ -681,7 +807,7 @@ class RecoveryTrial:
                 )
             )
         if settings.recovery is RecoveryKind.PAN_TURN:
-            transformations.append(
+            recoveries.append(
                 ComposedReplanning(
                     parameters=parameters,
                     replanning_log=replanning_log,
@@ -691,7 +817,7 @@ class RecoveryTrial:
                 )
             )
         if settings.releases_on_trigger:
-            transformations.append(
+            recoveries.append(
                 ReleasingReplanning(
                     parameters=parameters,
                     replanning_log=replanning_log,
@@ -700,7 +826,28 @@ class RecoveryTrial:
                     decision=decision,
                 )
             )
-        return transformations
+        if not settings.forced_recoveries:
+            return recoveries
+        return [
+            *(
+                EarlierGoalsOnly(
+                    transformation=recovery,
+                    goal=settings.trigger_goal,
+                    goal_tracker=goal_tracker,
+                )
+                for recovery in recoveries
+            ),
+            ForcedReplanning(
+                parameters=parameters,
+                replanning_log=replanning_log,
+                triggers=[Stalling(), NearContact()],
+                strategies=settings.forced_recoveries,
+                goal=settings.trigger_goal,
+                goal_tracker=goal_tracker,
+                attempt_recorder=attempt_recorder,
+                unreachable_goal_response=settings.unreachable_goal_response,
+            ),
+        ]
 
     def _controller_changes(
         self, *, world: World, trigger_recorder: TriggerRecorder
@@ -748,7 +895,7 @@ class RecoveryTrial:
         self,
         *,
         exception: BaseException | None,
-        trigger_recorder: TriggerRecorder,
+        attempt_recorder: AttemptRecorder,
         trial_recorder: TrialRecorder,
         elapsed_time: float,
         layout: CableWorkcellLayout,
@@ -763,6 +910,11 @@ class RecoveryTrial:
         :param exception: The error the trial ended with, ``None`` if it completed.
         :param elapsed_time: See :attr:`TrialMeasurements.elapsed_time`.
         """
+        trigger_recorder = attempt_recorder.trigger_recorder
+        attempt_recorder.end_trial(exception=exception)
+        attempts = TrialRecoveryAttempts(
+            number=self.number, seed=self.seed, attempts=attempt_recorder.attempts
+        )
         measurements = TrialMeasurements(
             number=self.number,
             seed=self.seed,
@@ -806,6 +958,7 @@ class RecoveryTrial:
         )
         self.files.recording.write_text(json.dumps(to_json(recording)))
         self.files.measurements.write_text(json.dumps(to_json(measurements)))
+        self.files.attempts.write_text(json.dumps(to_json(attempts)))
         # Written last, since the run stores the trial once it finds the record.
         self.files.record.write_text(json.dumps(to_json(record)))
 
@@ -848,6 +1001,23 @@ class RecoveryRunDatabase(RunDatabase):
                 measurements.from_data_access_object()
                 for measurements in session.scalars(
                     select(TrialMeasurementsDAO).order_by(TrialMeasurementsDAO.number)
+                )
+            ]
+
+    def recovery_attempts(self) -> list[TrialRecoveryAttempts]:
+        """
+        :return: The recovery attempts of every trial of the run, ordered by number;
+            empty for a run from before they were recorded.
+        """
+        from experiments.orm.ormatic_interface import TrialRecoveryAttemptsDAO
+
+        with self.session() as session:
+            return [
+                attempts.from_data_access_object()
+                for attempts in session.scalars(
+                    select(TrialRecoveryAttemptsDAO).order_by(
+                        TrialRecoveryAttemptsDAO.number
+                    )
                 )
             ]
 
@@ -988,11 +1158,16 @@ class RecoveryRun:
             json.loads(files.measurements.read_text())
         )
         self.database.store(recorded=recording)
+        attempts: TrialRecoveryAttempts = from_json(
+            json.loads(files.attempts.read_text())
+        )
         self.database.store(recorded=measurements)
+        self.database.store(recorded=attempts)
         self.database.store(recorded=record)
         files.record.unlink()
         files.recording.unlink()
         files.measurements.unlink()
+        files.attempts.unlink()
         print(
             f"trial {record.number}: seed {record.seed}, {record.outcome}"
             + (f" at {record.failing_goal}" if record.failing_goal else "")

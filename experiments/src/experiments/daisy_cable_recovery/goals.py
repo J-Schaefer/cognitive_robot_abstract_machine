@@ -84,6 +84,11 @@ class DemoGoalTracker(ActiveMotionTracker):
     How often each goal was started, also counting earlier runs of a repeated stage.
     """
 
+    _begun_stages: set[str] = field(default_factory=set, init=False)
+    """
+    The stages that began so far, including the running one.
+    """
+
     @property
     def active_goal(self) -> DemoGoal | None:
         """
@@ -111,6 +116,37 @@ class DemoGoalTracker(ActiveMotionTracker):
         return goal.stage == self.stage and any(
             self._goals[goal.index] is node for node in self._running_motions
         )
+
+    def begin_stage(self, *, stage: str) -> None:
+        """
+        Differs from :meth:`ActiveMotionTracker.begin_stage` in remembering the stages
+        that began.
+        """
+        super().begin_stage(stage=stage)
+        self._begun_stages.add(self.stage)
+
+    def is_being_recovered(self, *, goal: DemoGoal) -> bool:
+        """
+        :param goal: A goal of the demo.
+        :return: Whether the goal started and is to run again, but does not run after the
+            latest tick.
+        """
+        return (
+            self.active_goal == goal
+            and self.active_node is not None
+            and self.active_node.life_cycle_state == LifeCycleValue.NOT_STARTED
+        )
+
+    def runs_before(self, *, node: StatechartNode, goal: DemoGoal) -> bool:
+        """
+        :param node: A goal of the stage that is running or about to run.
+        :param goal: A goal of the demo.
+        :return: Whether the plan runs the node before the goal.
+        """
+        if goal.stage != self.stage:
+            return goal.stage not in self._begun_stages
+        numbered = self.numbered_goals(statechart=node.statechart)
+        return node in numbered[: goal.index]
 
     def after_compile(self, *, executor: StatechartExecutor) -> None:
         """

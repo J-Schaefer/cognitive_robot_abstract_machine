@@ -30,6 +30,12 @@ class ShoulderPanTurnSettings:
     collision avoidance off.
     """
 
+    tries_opposite_direction: bool = False
+    """
+    Whether the arm turns towards the nearer limit if the turn towards the one further
+    away collides and there is room for it.
+    """
+
 
 # %% the motion
 
@@ -46,18 +52,33 @@ class ShoulderPanTurnPath(StraightJointPath):
     How far the shoulder pan joint turns, in radians.
     """
 
-    def goal_configurations(self, *, start: np.ndarray) -> list[np.ndarray]:
-        """
-        :raises NoShoulderPanTurnWithinJointLimits: If the turn passes the limit it
-            turns towards.
-        """
+    tries_opposite_direction: bool = False
+    """
+    See :attr:`ShoulderPanTurnSettings.tries_opposite_direction`.
+    """
+
+    def goal_configurations(
+        self, *, start: np.ndarray
+    ) -> list[np.ndarray] | NoShoulderPanTurnWithinJointLimits:
         limits = self.connections[0].dof.limits
         room_above = limits.upper.position - start[0]
         room_below = start[0] - limits.lower.position
         if max(room_above, room_below) < self.turn_angle:
-            raise NoShoulderPanTurnWithinJointLimits(
+            return NoShoulderPanTurnWithinJointLimits(
                 position=float(start[0]), turn_angle=self.turn_angle
             )
-        goal = start.copy()
-        goal[0] += self.turn_angle if room_above >= room_below else -self.turn_angle
-        return [goal]
+        preferred_turn = (
+            self.turn_angle if room_above >= room_below else -self.turn_angle
+        )
+        turns = [preferred_turn]
+        if (
+            self.tries_opposite_direction
+            and min(room_above, room_below) >= self.turn_angle
+        ):
+            turns.append(-preferred_turn)
+        goals = []
+        for turn in turns:
+            goal = start.copy()
+            goal[0] += turn
+            goals.append(goal)
+        return goals
