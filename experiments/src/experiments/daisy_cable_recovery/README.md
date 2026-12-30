@@ -41,6 +41,7 @@ and final seeds run once, with everything fixed.
 | `faults.py` | `FaultInjection`, `CauseRemoval` |
 | `trials.py` | `TrialSettings`, `RecoveryTrial` (one run), `RecoveryRun` (many, one database) |
 | `comparison.py` | comparing runs at their triggers |
+| `diagnosis.py` | `StallDiagnosis`: the one cause of a stall, from the recorded values |
 | `monitor_evaluation.py` | false alarms, missed failures, cause labels |
 | `run_pre_0.sh`, `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
 | `run_a3_forearm_buffer.sh` | A3, step 1: the buffer zone between each forearm and its own gripper |
@@ -181,12 +182,12 @@ The joint limits blocking a stalled goal come from Giskard's
 
 - **Oscillation** needs a long path with little net movement of the same joint; a long path
   alone is normal motion. Both are recorded per joint. The half is a first guess.
-- **Wrist singularity** only labels stalls and is left out of the false alarms, since many
-  goals pass a singularity and are reached. Turns of 0.05, 0.10 and 0.15 rad are compared;
-  0.10 is the one the diagnosis uses.
+- **Wrist singularity** is only observed. It is left out of the false alarms and of the diagnosis,
+  which looks at the wrist angle at the stall instead.
 - **Joints not following** keeps 0.05 rad in simulation and is set again for C2.
-- **Near contact** is compared at 1, 2, 3, 5 and 10 mm. The recovery still triggers at
-  `--contact-distance`, 1 mm by default as in series 18.
+- **Near contact** is compared at 1, 2, 3, 5 and 10 mm. The recovery triggers at
+  `--contact-distance`, 1 mm by default. That is the choice for simulation, level A included; it has
+  to be reconsidered before C2 on the real robot.
 
 Joints not following reads the command from the velocity in the world state. That is the
 command in simulation; on the real robot it has to be checked first (C2).
@@ -204,6 +205,26 @@ opens, the moving arm retraces its motion, and the regrasp ends early:
 The simulation attaches the cable to the second hand as soon as it closed, so only the
 first case happens there. The second one needs the grip confirmation of C2.
 
+### Diagnosis
+
+`StallDiagnosis.from_stall` names one cause per stall, the first that applies:
+
+| cause | applies if |
+|---|---|
+| joint restriction | the position limit of a joint blocks the goal, or a joint did not follow its commands earlier in the same attempt |
+| collision avoidance | a pair is more than 0.1 mm inside its buffer zone |
+| wrist singularity | wrist_2 is within 0.1 rad of 0 or ±π |
+| unknown | none of the others |
+
+The order matters: a joint that is held back also drives the arm into buffer zones, and an arm that
+a buffer zone holds may end with a singular wrist. The text of a diagnosis lists the values behind
+it. It needs only the recorded triggers, so it works on every database of this experiment.
+
+> [!NOTE]
+> Joint restrictions are known only with `--log-triggers-only`: a trigger that stops its goal does not
+> record the blocking limits, and the monitor of lagging joints does not run then. "Out of reach" is
+> planned as a further cause and not built yet.
+
 ### Faults
 
 A fault is measured from where the joint is when its goal first starts, and is off while a
@@ -218,7 +239,7 @@ or wrist_3 turns. Pre-2 therefore holds back `right_wrist_2_joint` in `rehang#1`
 
 `label-causes` repeats every stalled trial of a log-only run once per suspect: the buffer
 zone of each pair inside it, each joint at a limit or with a fault, and the wrist
-singularity if its monitor fired. The cause is removed on the tick the stall is seen, so
+singularity if wrist_2 stands at a singular angle. The cause is removed on the tick the stall is seen, so
 the repetition is the same trial up to there. The true cause is the one whose removal
 reaches the goal. If none does, it is the buffer zone of a pair that touches without it:
 avoidance did hold the arm, and rightly.

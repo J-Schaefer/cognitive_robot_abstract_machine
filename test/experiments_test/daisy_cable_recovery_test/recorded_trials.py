@@ -14,6 +14,7 @@ from experiments.daisy_cable_recovery.records import (
     TriggerRecord,
 )
 from experiments.daisy_cable_recovery.trials import TrialSettings
+from semantic_digital_twin.robots.daisy import DAiSyRightArm
 
 # %% records
 
@@ -23,10 +24,11 @@ def recorded_trigger(
     goal: str,
     monitor: MonitorSetting | None = None,
     time: float = 10.0,
-    joint_position: float = 0.0,
+    joint_position: float = 1.0,
     stops_goal: bool = False,
     close_pairs: list[ClosePair] | None = None,
     lagging_joints: list[str] | None = None,
+    limiting_joints: list[str] | None = None,
 ) -> TriggerRecord:
     """
     :return: A trigger in the first attempt of the goal, of the default stall monitor
@@ -38,12 +40,12 @@ def recorded_trigger(
         monitor=monitor or TrialSettings().stall,
         stops_goal=stops_goal,
         time=time,
-        arm="right",
+        arm=DAiSyRightArm.__name__,
         joint_positions=[joint_position] * 12,
         close_pairs=close_pairs or [],
         closed_grippers=[],
         cable_parent="hanger",
-        limiting_joints=[],
+        limiting_joints=limiting_joints or [],
         lagging_joints=lagging_joints or [],
         covered_distances=[],
         net_movements=[],

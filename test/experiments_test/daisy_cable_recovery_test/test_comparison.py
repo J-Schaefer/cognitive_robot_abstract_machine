@@ -32,7 +32,7 @@ def test_joint_positions_may_differ_by_the_tolerance(
     comparison = TrialComparison(
         reference=recorded_trial(triggers=[recorded_trigger(goal="grasp#3")]),
         branch=recorded_trial(
-            triggers=[recorded_trigger(goal="grasp#3", joint_position=0.1)]
+            triggers=[recorded_trigger(goal="grasp#3", joint_position=1.1)]
         ),
     )
 
@@ -52,7 +52,7 @@ def test_another_failing_goal_is_another_outcome():
     assert not TrialComparison(reference=reference, branch=branch).has_same_outcome
 
 
-@pytest.mark.parametrize("joint_position, is_valid", [(0.0, True), (0.1, False)])
+@pytest.mark.parametrize("joint_position, is_valid", [(1.0, True), (1.1, False)])
 def test_a_branch_is_valid_if_the_reference_was_in_the_state_of_its_first_stop(
     joint_position: float, is_valid: bool
 ):

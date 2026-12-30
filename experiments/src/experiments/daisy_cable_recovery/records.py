@@ -39,7 +39,7 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
 from experiments.daisy_cable_replanning.straight_joint_paths import StraightJointPath
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
-from semantic_digital_twin.robots.daisy import DAiSy
+from semantic_digital_twin.robots.daisy import DAiSy, DAiSyJoint, DAiSyRightArm
 from semantic_digital_twin.semantic_annotations.cable import Cable
 from typing_extensions import Self
 
@@ -396,6 +396,19 @@ class TriggerRecord:
     How far each joint of the arm is from where it was a second ago, in radians; only
     known for an oscillation.
     """
+
+    @property
+    def wrist_2_position(self) -> float:
+        """
+        :return: The position of the second wrist joint of the arm the goal moves.
+        """
+        joint = (
+            DAiSyJoint.RIGHT_WRIST_2
+            if self.arm == DAiSyRightArm.__name__
+            else DAiSyJoint.LEFT_WRIST_2
+        )
+        joint_names = IllegalJointStateDatabase.for_daisy_arms().joint_names
+        return self.joint_positions[joint_names.index(joint)]
 
 
 @dataclass(kw_only=True)

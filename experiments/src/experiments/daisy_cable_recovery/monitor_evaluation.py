@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from enum import StrEnum
 from statistics import median
 
-from experiments.daisy_cable_recovery.monitors import WristSingularity
+from experiments.daisy_cable_recovery.diagnosis import StallCause, StallDiagnosis
 from experiments.daisy_cable_recovery.records import (
     ClosePair,
     MonitorKind,
@@ -194,27 +193,6 @@ class MonitorEvaluation:
 # %% causes
 
 
-class StallCause(StrEnum):
-    """
-    What may keep a goal from being reached.
-    """
-
-    COLLISION_AVOIDANCE = "collision avoidance"
-    """
-    The buffer zone of a pair of bodies.
-    """
-
-    JOINT_RESTRICTION = "joint restriction"
-    """
-    The position limit of a joint, or a fault injected into it.
-    """
-
-    WRIST_SINGULARITY = "wrist singularity"
-    """
-    The axes of the first and third wrist joint being parallel.
-    """
-
-
 @dataclass(kw_only=True)
 class SuspectedStallCause:
     """
@@ -291,41 +269,12 @@ class StalledTrial:
         ]
 
     @property
-    def fired_kinds(self) -> set[MonitorKind]:
+    def diagnosis(self) -> StallDiagnosis:
         """
-        :return: The kinds of monitors that fired in the goal the trial ended in.
+        :return: What the triggers of the trial say about the stall.
         """
-        return {
-            trigger.monitor.kind
-            for trigger in self.record.triggers
-            if trigger.goal == self.record.failing_goal
-        }
-
-    @property
-    def diagnosed_causes(self) -> set[StallCause]:
-        """
-        :return: The causes whose signature the monitors saw.
-        """
-        causes = set()
-        if any(pair.is_inside_buffer_zone() for pair in self.stall.close_pairs):
-            causes.add(StallCause.COLLISION_AVOIDANCE)
-        if self.stall.limiting_joints or MonitorKind.NOT_FOLLOWING in self.fired_kinds:
-            causes.add(StallCause.JOINT_RESTRICTION)
-        if self.saw_wrist_singularity(smallest_turn=WristSingularity.smallest_turn):
-            causes.add(StallCause.WRIST_SINGULARITY)
-        return causes
-
-    def saw_wrist_singularity(self, *, smallest_turn: float) -> bool:
-        """
-        :param smallest_turn: The setting of the monitor, see
-            :attr:`WristSingularity.smallest_turn`.
-        :return: Whether that monitor fired in the goal the trial ended in.
-        """
-        return any(
-            trigger.monitor.kind is MonitorKind.WRIST_SINGULARITY
-            and trigger.monitor.threshold == smallest_turn
-            and trigger.goal == self.record.failing_goal
-            for trigger in self.record.triggers
+        return StallDiagnosis.from_stall(
+            stall=self.stall, triggers=self.record.triggers
         )
 
     @property
@@ -339,8 +288,8 @@ class StalledTrial:
     def suspected_causes(self) -> list[SuspectedStallCause]:
         """
         :return: Every cause to repeat the trial without: the buffer zone of each pair
-            inside it, each restricted joint, and a wrist singularity if any setting of
-            its monitor saw one.
+            inside it, each restricted joint, and the wrist singularity if the wrist
+            stands at one, whatever the diagnosis names.
         """
         at_trigger = [TrialOption.AT_TRIGGER, self.record.failing_goal]
         pairs = [
@@ -370,7 +319,7 @@ class StalledTrial:
             )
             for joint in sorted({*self.stall.limiting_joints, *self._faulty_joints})
         ]
-        if MonitorKind.WRIST_SINGULARITY not in self.fired_kinds:
+        if not self.diagnosis.is_wrist_singular:
             return [*pairs, *joints]
         singularity = SuspectedStallCause(
             kind=StallCause.WRIST_SINGULARITY,
@@ -433,16 +382,16 @@ class CauseLabels:
         :return: How often each diagnosis met each true cause, as Markdown.
         """
         counts: Counter[tuple[str, str]] = Counter()
-        singular = []
         agreeing = labelled = invalid = touching = 0
         by_trial = {
-            (record.seed, tuple(record.options)): record for record in repetitions
+            (record.seed, tuple(sorted(record.options))): record
+            for record in repetitions
         }
         for stalled in self.stalled_trials:
             reached, touched = set(), set()
             for cause in stalled.suspected_causes():
                 repetition = by_trial.get(
-                    (stalled.record.seed, tuple(map(str, cause.options)))
+                    (stalled.record.seed, tuple(sorted(map(str, cause.options))))
                 )
                 if repetition is None:
                     continue
@@ -460,15 +409,13 @@ class CauseLabels:
             # A joint held back also drives the arm towards other bodies, so a contact
             # explains the stall only if nothing else does.
             true_causes = reached or touched
-            if StallCause.WRIST_SINGULARITY in true_causes:
-                singular.append(stalled)
-            diagnosed = stalled.diagnosed_causes
-            counts[self._names(causes=diagnosed), self._names(causes=true_causes)] += 1
+            diagnosed = stalled.diagnosis.cause
+            counts[str(diagnosed), self._names(causes=true_causes)] += 1
             labelled += bool(true_causes)
-            agreeing += bool(true_causes) and diagnosed == true_causes
+            agreeing += true_causes == {diagnosed}
         lines = [
             f"{len(self.stalled_trials)} stalled trials, {labelled} with a cause whose "
-            f"removal let the goal go on; the diagnosis names exactly the true causes in "
+            f"removal let the goal go on; the diagnosis names that cause alone in "
             f"{agreeing} of them. In {touching} repetitions without a buffer zone, the "
             f"two bodies then touched. {invalid} repetitions did not start from the same "
             f"state and are left out.",
@@ -480,29 +427,6 @@ class CauseLabels:
             f"| {diagnosed} | {true} | {count} |"
             for (diagnosed, true), count in counts.most_common()
         ]
-        lines += [
-            "",
-            "| wrist singularity, smallest turn (rad) | stalls labelled | of them "
-            "confirmed | confirmed ones missed |",
-            "|---|---|---|---|",
-        ]
-        turns = sorted(
-            {
-                trigger.monitor.threshold
-                for stalled in self.stalled_trials
-                for trigger in stalled.record.triggers
-                if trigger.monitor.kind is MonitorKind.WRIST_SINGULARITY
-            }
-        )
-        for turn in turns:
-            labelled_stalls, confirmed = (
-                sum(trial.saw_wrist_singularity(smallest_turn=turn) for trial in trials)
-                for trials in (self.stalled_trials, singular)
-            )
-            lines.append(
-                f"| {turn:g} | {labelled_stalls} | {confirmed} "
-                f"| {len(singular) - confirmed} |"
-            )
         return "\n".join(lines)
 
     @staticmethod

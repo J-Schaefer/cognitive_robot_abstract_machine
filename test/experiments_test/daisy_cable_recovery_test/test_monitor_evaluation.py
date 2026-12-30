@@ -7,10 +7,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from experiments.daisy_cable_recovery.diagnosis import StallCause
 from experiments.daisy_cable_recovery.monitor_evaluation import (
     CauseLabels,
     MonitorScore,
-    StallCause,
     StalledTrial,
 )
 from experiments.daisy_cable_recovery.records import (
@@ -123,7 +123,7 @@ def test_a_stall_is_repeated_without_the_buffer_zone_of_its_close_pair():
 
     (repetition,) = CauseLabels(stalled_trials=[stalled]).planned_trials()
 
-    assert stalled.diagnosed_causes == {StallCause.COLLISION_AVOIDANCE}
+    assert stalled.diagnosis.cause is StallCause.COLLISION_AVOIDANCE
     assert repetition.seed == trial.seed
     assert repetition.options == [
         *trial.options,
@@ -176,32 +176,3 @@ def test_a_contact_explains_a_stall_only_if_no_removal_reaches_the_goal(
     description = labels.describe(repetitions=repetitions, tolerance=0.0)
 
     assert f"| collision avoidance | {true_cause} | 1 |" in description
-
-
-@pytest.mark.parametrize("smallest_turn, is_diagnosed", [(0.05, False), (0.1, True)])
-def test_a_wrist_singularity_is_diagnosed_at_the_default_turn_only(
-    smallest_turn: float, is_diagnosed: bool
-):
-    """
-    Every setting suspects the singularity, so all can be compared, but only the default
-    one diagnoses it.
-    """
-    trial = recorded_trial(
-        triggers=[
-            recorded_trigger(
-                goal="grasp#3",
-                monitor=MonitorSetting(
-                    kind=MonitorKind.WRIST_SINGULARITY, threshold=smallest_turn
-                ),
-            ),
-            recorded_trigger(goal="grasp#3"),
-        ],
-        outcome=TrialOutcome.STALLED,
-        failing_goal="grasp#3",
-    )
-    (stalled,) = StalledTrial.from_records(records=[trial])
-
-    assert [cause.kind for cause in stalled.suspected_causes()] == [
-        StallCause.WRIST_SINGULARITY
-    ]
-    assert (StallCause.WRIST_SINGULARITY in stalled.diagnosed_causes) == is_diagnosed
