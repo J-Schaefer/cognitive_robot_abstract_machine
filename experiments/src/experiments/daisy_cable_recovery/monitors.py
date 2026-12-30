@@ -16,6 +16,7 @@ import numpy as np
 from cramph.composites import CompositeNodeEndingItsChildren, Sequence
 from cramph.data_types import ObservationStateValue
 from cramph.node import CompositeNode, EndedByOwner, NodeArtifacts, StatechartNode
+from experiments.daisy_cable_recovery.goals import DemoGoalTracker
 from experiments.daisy_cable_replanning.replanning import (
     ReplannedGoal,
     ReplanningParameters,
@@ -386,6 +387,12 @@ class TriggerObservation(ReplanningTransformation):
     The triggers to observe.
     """
 
+    leaves_out_shared_cable_goals: bool = False
+    """
+    Whether the goals with both hands on the cable are left to something else that
+    watches them.
+    """
+
     @staticmethod
     def every_trigger(*, parameters: ReplanningParameters) -> list[ObservedTrigger]:
         """
@@ -434,6 +441,10 @@ class TriggerObservation(ReplanningTransformation):
         return (
             isinstance(plan_node.parent_node, Sequence)
             and self._arm_moved_by(plan_node) is not None
+            and not (
+                self.leaves_out_shared_cable_goals
+                and DemoGoalTracker.has_both_hands_on_the_cable(goal=plan_node)
+            )
         )
 
     @called_positionally

@@ -46,6 +46,7 @@ and final seeds run once, with everything fixed.
 | `run_pre_0.sh`, `run_pre_1.sh`, `run_pre_2.sh` | the preparation experiments |
 | `run_a3_forearm_buffer.sh` | A3, step 1: the buffer zone between each forearm and its own gripper |
 | `run_a3_pan_turn.sh` | A3, intermediate test: the pan turn with 8 and 10 mm |
+| `run_a3_release.sh` | A3, step 2: S6 on the stalls with both hands on the cable |
 
 ## Running
 
@@ -86,7 +87,7 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, see *Releasing a hand* |
 | `--forearm-hanger-buffer 0.01` | buffer zone of both forearms to post and hanger; the grippers keep 2 mm |
 | `--forearm-gripper-buffer 0.008` | buffer zone of each forearm to the gripper of the same arm, 5 mm by default |
-| `--log-triggers-only` | S0: every monitor records when it fires and stops nothing |
+| `--log-triggers-only` | S0: every monitor records when it fires and stops nothing; with `--release-on-trigger` it still stops the goals with both hands on the cable |
 | `--inject-fault KIND JOINT GOAL` | `hold`, `spring` or `limit` on a joint while the goal runs |
 | `--remove-cause NAME [NAME]` | at the stall, removes the limit and fault of a joint, or the buffer zone of two bodies |
 | `--at-trigger GOAL` | the goal whose stall `--remove-cause` and `--recovery wrist-angle` act on |

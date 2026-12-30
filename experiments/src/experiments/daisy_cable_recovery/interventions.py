@@ -272,8 +272,7 @@ class ReleasingReplanning(ReplanningTransformation):
         the goals of the regrasp that do not allow replanning.
         """
         return (
-            isinstance(plan_node.parent_node, CableRegraspAction)
-            and not plan_node.allow_replanning
+            DemoGoalTracker.has_both_hands_on_the_cable(goal=plan_node)
             and self._arm_moved_by(plan_node) is not None
         )
 

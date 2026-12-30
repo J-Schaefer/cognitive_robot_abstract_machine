@@ -19,6 +19,7 @@ from experiments.daisy_cable_replanning.collisions import (
     ActiveMotionTracker,
     MotionLabel,
 )
+from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from semantic_digital_twin.datastructures.definitions import GripperState
 from typing_extensions import Self
 
@@ -173,6 +174,18 @@ class DemoGoalTracker(ActiveMotionTracker):
             for node in [root, *root.descendants]
             if cls._is_motion(node) and not cls._opens_a_hand_of_the_regrasp(node=node)
         ]
+
+    @staticmethod
+    def has_both_hands_on_the_cable(*, goal: CartesianPose) -> bool:
+        """
+        :param goal: A pose goal of the demo.
+        :return: Whether it is a goal of the regrasp in which both hands hold the cable,
+            which are those that do not allow replanning.
+        """
+        return (
+            isinstance(goal.parent_node, CableRegraspAction)
+            and not goal.allow_replanning
+        )
 
     @staticmethod
     def _opens_a_hand_of_the_regrasp(*, node: StatechartNode) -> bool:

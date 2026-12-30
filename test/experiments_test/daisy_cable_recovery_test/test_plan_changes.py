@@ -244,6 +244,39 @@ def test_release_on_trigger_recovers_only_the_goals_with_both_hands_on_the_cable
     ] == [5, 6, 7, 8, 9, 10]
 
 
+def test_observing_leaves_the_goals_a_release_recovers_to_it(
+    daisy_workcell: DaisyWorkcell, replanning_log: ReplanningLog
+):
+    """
+    Goals 5 to 10 are recovered, the pose goals before them are only observed.
+    """
+    parameters = ReplanningParameters()
+    action = _regrasp(
+        daisy_workcell,
+        [
+            TriggerObservation(
+                parameters=parameters,
+                replanning_log=replanning_log,
+                observed_triggers=TriggerObservation.every_trigger(
+                    parameters=parameters
+                ),
+                leaves_out_shared_cable_goals=True,
+            ),
+            ReleasingReplanning(
+                parameters=parameters,
+                replanning_log=replanning_log,
+                triggers=[NearContact()],
+                cable=daisy_workcell.cable,
+                decision=ReleaseDecision(),
+            ),
+        ],
+    )
+    goals = DemoGoalTracker.numbered_goals(statechart=action.statechart)
+
+    assert [type(goals[index]) for index in (1, 2, 3)] == [ObservedGoal] * 3
+    assert [type(goal) for goal in goals[5:]] == [HandledOnFailure] * 6
+
+
 @pytest.mark.parametrize(
     "holds_in_second_hand, after_release",
     [(True, AfterRelease.REHANG), (False, AfterRelease.REPEAT_REGRASP)],

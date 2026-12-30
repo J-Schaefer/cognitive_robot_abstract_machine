@@ -196,12 +196,10 @@ def trial_settings(options: list[str]) -> TrialSettings:
         braking_time=arguments.braking_time,
         ticks_per_sample=arguments.ticks_per_sample,
     )
-    if settings.logs_triggers_only and (
-        settings.recovery is not RecoveryKind.NONE or settings.releases_on_trigger
-    ):
+    if settings.logs_triggers_only and settings.recovery is not RecoveryKind.NONE:
         raise IncompatibleTrialOptions(
-            reason=f"{TrialOption.LOG_TRIGGERS_ONLY} never stops a goal, so nothing "
-            "recovers one."
+            reason=f"{TrialOption.LOG_TRIGGERS_ONLY} does not stop the goals "
+            f"{TrialOption.RECOVERY} recovers."
         )
     if settings.removed_cause and not settings.logs_triggers_only:
         raise IncompatibleTrialOptions(
@@ -332,7 +330,8 @@ def _trial_option_parser() -> ArgumentParser:
         TrialOption.LOG_TRIGGERS_ONLY,
         dest="logs_triggers_only",
         action="store_true",
-        help="record when every monitor fires, without stopping a goal",
+        help="record when every monitor fires, without stopping a goal; with "
+        "--release-on-trigger, the goals with both hands on the cable are still stopped",
     )
     parser.add_argument(
         TrialOption.INJECT_FAULT,

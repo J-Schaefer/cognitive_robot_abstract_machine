@@ -268,7 +268,8 @@ class TrialSettings:
     logs_triggers_only: bool = False
     """
     Whether every monitor observes every goal without stopping it, see
-    :class:`TriggerObservation`.
+    :class:`TriggerObservation`; with :attr:`releases_on_trigger`, the goals that
+    recovers are left to it.
     """
 
     fault: InjectedFault | None = None
@@ -665,6 +666,7 @@ class RecoveryTrial:
                     observed_triggers=TriggerObservation.every_trigger(
                         parameters=parameters
                     ),
+                    leaves_out_shared_cable_goals=settings.releases_on_trigger,
                 )
             )
         if settings.recovery is RecoveryKind.WRIST_ANGLE:
