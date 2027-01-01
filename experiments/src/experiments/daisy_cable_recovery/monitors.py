@@ -16,6 +16,7 @@ import numpy as np
 from coraplex.plans.plan_transformation import PlanTransformation
 from cramph.composites import CompositeNodeEndingItsChildren, Sequence
 from cramph.data_types import ObservationStateValue
+from cramph.monitors import CountSimulationTimeSeconds
 from cramph.node import CompositeNode, EndedByOwner, NodeArtifacts, StatechartNode
 from experiments.daisy_cable_replanning.replanning import (
     ReplannedGoal,
@@ -311,6 +312,26 @@ class NotFollowingCommands(ReplanningTrigger):
     ) -> JointsNotFollowing:
         return JointsNotFollowing(
             name="joints not following", connections=replanned.arm.active_connections
+        )
+
+
+@dataclass(kw_only=True)
+class GoalTakingTooLong(ReplanningTrigger):
+    """
+    The goal runs longer than any goal that is reached, even if the arm still moves and
+    creeps towards it.
+    """
+
+    time_limit: float
+    """
+    Simulated seconds the goal may run each time it starts.
+    """
+
+    def monitor(
+        self, *, replanned: ReplannedGoal, parameters: ReplanningParameters
+    ) -> CountSimulationTimeSeconds:
+        return CountSimulationTimeSeconds(
+            name="goal taking too long", seconds=self.time_limit
         )
 
 

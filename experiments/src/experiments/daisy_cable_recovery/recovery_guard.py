@@ -8,11 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
-from cramph.composites import CancelledWhenTrue, StoppedWhenTrue
+from cramph.composites import CancelledWhenTrue, Parallel, StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode
 from experiments.daisy_cable_recovery.exceptions import ContactDuringRecovery
 from experiments.daisy_cable_replanning.replanning import (
+    PathSinceMotionStart,
     ReplannedGoal,
     ReplanningParameters,
 )
@@ -93,9 +94,15 @@ class RecoveryStepGuard:
     The monitors that stop a guarded step, without those of a contact.
     """
 
-    def guarded(self, *, step: JointWaypointPath) -> CancelledWhenTrue:
+    def guarded(
+        self,
+        *,
+        step: JointWaypointPath,
+        path_monitor: PathSinceMotionStart | None = None,
+    ) -> CancelledWhenTrue:
         """
         :param step: A step moving the arm of the goal.
+        :param path_monitor: The node remembering the way the step moves the arm, if any.
         :return: The step, watched, with collision avoidance leaving the arm alone.
         """
         stalled = Stalled(
@@ -114,6 +121,13 @@ class RecoveryStepGuard:
             contact_pairs=near_contact.contact_pairs,
         )
         self.monitors += [stalled, too_close]
+        moving = self.replanned.without_collision_avoidance(step)
+        if path_monitor is not None:
+            moving = Parallel(
+                name=f"{step.name} remembering its path",
+                nodes=[moving, path_monitor],
+                minimum_success=1,
+            )
         return CancelledWhenTrue(
             name=f"{step.name} guarded",
             monitor=self._near_contact(distance=0.0),
@@ -121,7 +135,7 @@ class RecoveryStepGuard:
                 monitor=too_close,
                 monitored_node=StoppedWhenTrue(
                     monitor=stalled,
-                    monitored_node=self.replanned.without_collision_avoidance(step),
+                    monitored_node=moving,
                 ),
             ),
             exception=ContactDuringRecovery(step=step.name),

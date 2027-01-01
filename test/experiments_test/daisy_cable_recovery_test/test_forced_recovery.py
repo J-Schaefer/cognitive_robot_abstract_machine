@@ -8,7 +8,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from cramph.composites import Sequence, StoppedWhenTrue
+from cramph.composites import (
+    CancelledWhenTrue,
+    Sequence,
+    StoppedWhenTrue,
+    TryInOrder,
+)
 from cramph.context import StatechartContext
 from cramph.data_types import ObservationStateValue
 from cramph.failure_handling import HandledOnFailure
@@ -218,6 +223,55 @@ def test_an_unreachable_goal_is_given_up_only_if_asked(
     (attempt,) = recorder.attempts
     assert attempt.strategy is Strategy.PAN_TURN
     assert (attempt.free_goal_configurations > 0) is (distance == 0.0)
+
+
+@pytest.mark.parametrize("strategy", list(Strategy))
+def test_every_strategy_but_the_wrist_turn_retraces_first(
+    daisy_workcell: DaisyWorkcell,
+    recorder: AttemptRecorder,
+    tmp_path: Path,
+    strategy: Strategy,
+):
+    """
+    The wrist turn acts where the goal was stopped.
+    """
+    forced = _forced(recorder, tmp_path, [strategy])
+    handled = forced.replacement_for(_replanned(daisy_workcell, distance=0.0))
+
+    (recovery,) = handled.failure_handling_strategy.transformation.nodes_to_insert(
+        plan_node=handled.handled_node
+    )
+
+    retraces = [
+        node
+        for step in recovery.nodes
+        for node in step.monitored_node.monitored_node.monitored_node.nodes
+        if isinstance(node, RetractAlongRememberedPath)
+    ]
+    assert len(retraces) == (strategy is not Strategy.WRIST_TURN)
+
+
+def test_a_stopped_strategy_is_backed_out_of_only_if_another_one_is_left(
+    daisy_workcell: DaisyWorkcell, recorder: AttemptRecorder, tmp_path: Path
+):
+    """
+    The first of two strategies can be undone, the last one ends the trial.
+    """
+    forced = _forced(recorder, tmp_path, [Strategy.PLANNED_PATH, Strategy.PAN_TURN])
+    handled = forced.replacement_for(_replanned(daisy_workcell, distance=0.0))
+    insertion = handled.failure_handling_strategy.transformation
+
+    steps = []
+    for _ in forced.strategies:
+        (recovery,) = insertion.nodes_to_insert(plan_node=handled.handled_node)
+        Statechart(context=StatechartContext(world=daisy_workcell.world)).add_node(
+            node=recovery
+        )
+        steps.append(recovery.nodes[-1])
+    first, last = steps
+
+    assert type(first) is TryInOrder
+    assert type(last) is CancelledWhenTrue
 
 
 # %% reachability

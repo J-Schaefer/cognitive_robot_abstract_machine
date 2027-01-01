@@ -196,6 +196,7 @@ def trial_settings(options: list[str]) -> TrialSettings:
         recovery=arguments.recovery,
         stagnation_timeout=arguments.stagnation_timeout,
         contact_distance=arguments.contact_distance,
+        goal_time_limit=arguments.goal_time_limit,
         turn_before=arguments.turn_before,
         releases_after_handover=arguments.releases_after_handover,
         releases_on_trigger=arguments.releases_on_trigger,
@@ -317,6 +318,13 @@ def _trial_option_parser() -> ArgumentParser:
         type=float,
         default=defaults.contact_distance,
         help="distance in metres below which two bodies nearly collide",
+    )
+    parser.add_argument(
+        "--goal-time-limit",
+        type=float,
+        default=defaults.goal_time_limit,
+        help="simulated seconds after which a goal is stopped to recover it, however it "
+        "moves",
     )
     parser.add_argument(
         "--turn-before",

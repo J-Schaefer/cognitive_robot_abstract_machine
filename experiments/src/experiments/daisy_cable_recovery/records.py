@@ -16,6 +16,7 @@ from coraplex.plans.failures import (
 )
 from cramph.composites import StoppedWhenTrue
 from cramph.data_types import ObservationStateValue
+from cramph.monitors import CountSimulationTimeSeconds
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from cramph.node import StatechartNode
 from experiments.daisy_cable_recovery.exceptions import (
@@ -176,6 +177,11 @@ class MonitorKind(StrEnum):
     See :class:`JointsNotFollowing`.
     """
 
+    GOAL_TIME_LIMIT = "goal time limit"
+    """
+    See :class:`~experiments.daisy_cable_recovery.monitors.GoalTakingTooLong`.
+    """
+
 
 @dataclass(frozen=True, order=True, kw_only=True)
 class MonitorSetting:
@@ -190,8 +196,9 @@ class MonitorSetting:
 
     threshold: float
     """
-    When it fires: seconds without progress for the stalls and the oscillation, metres
-    for near contact, and radians for the others.
+    When it fires: seconds without progress for the stalls and the oscillation, seconds
+    since the goal started for its time limit, metres for near contact, and radians for
+    the others.
     """
 
     waits_for_joints: bool = False
@@ -241,6 +248,8 @@ class MonitorSetting:
                 return cls(
                     kind=MonitorKind.NOT_FOLLOWING, threshold=monitor.largest_lag
                 )
+            case CountSimulationTimeSeconds():
+                return cls(kind=MonitorKind.GOAL_TIME_LIMIT, threshold=monitor.seconds)
             case _:
                 return None
 
@@ -575,8 +584,7 @@ class TrialMeasurements:
 
 class Strategy(StrEnum):
     """
-    A way of recovering a goal that a trigger stopped; each one retraces the whole motion
-    first.
+    A way of recovering a goal that a trigger stopped.
     """
 
     PAN_TURN = "pan-turn"
@@ -604,6 +612,20 @@ class Strategy(StrEnum):
     """
     S5: nothing but the retrace.
     """
+
+    WRIST_TURN = "wrist-turn"
+    """
+    The second wrist joint turned away from its singular angle where the goal was
+    stopped.
+    """
+
+    @property
+    def retraces_first(self) -> bool:
+        """
+        :return: Whether the arm retraces the whole motion before the strategy. The wrist
+            turn does not, since the wrist is singular only where the goal was stopped.
+        """
+        return self is not Strategy.WRIST_TURN
 
 
 class PathCheck(StrEnum):
@@ -687,7 +709,7 @@ class AttemptOutcome(StrEnum):
     RECOVERY_STOPPED = "recovery stopped"
     """
     The retrace or the strategy stalled or came too close to something, so it was
-    stopped without a contact.
+    stopped without a contact. The goal runs again only if another strategy is left.
     """
 
     CONTACT = "contact"
@@ -752,7 +774,8 @@ class RecoveryAttempt:
     chosen_goal: int | None = None
     """
     See :attr:`~experiments.daisy_cable_replanning.straight_joint_paths.StraightJointPath.chosen_goal`;
-    for a pan turn, 1 is the opposite direction. Unknown for a planned path.
+    for a pan turn and a wrist turn, 1 is the opposite direction. Unknown for a planned
+    path.
     """
 
     stopped_by: MonitorSetting | None = None

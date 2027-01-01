@@ -11,7 +11,7 @@ import numpy as np
 from coraplex.exceptions import MotionDidNotFinish
 from coraplex.plans.failures import MotionViolatedCollisionAvoidance
 from coraplex.plans.plan_transformation import RecoveryByInsertion
-from cramph.composites import StoppedWhenTrue
+from cramph.composites import StoppedWhenTrue, TryInOrder
 from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from cramph.failure_handling import HandledOnFailure
@@ -21,7 +21,10 @@ from experiments.daisy_cable_recovery.exceptions import (
     GoalUnreachable,
 )
 from experiments.daisy_cable_recovery.goals import DemoGoalTracker
-from experiments.daisy_cable_recovery.interventions import OneGoalOnly
+from experiments.daisy_cable_recovery.interventions import (
+    OneGoalOnly,
+    WristAngleRecovery,
+)
 from experiments.daisy_cable_recovery.reachability import (
     GoalReachability,
     UnreachableGoalResponse,
@@ -119,6 +122,7 @@ class RunningAttempt:
         """
         Add what the last tick moved, and keep the smallest distance.
         """
+        self._note_stop()
         positions = self._positions()
         rotations = self.record.joint_rotations + np.abs(
             positions - self._previous_positions
@@ -145,6 +149,22 @@ class RunningAttempt:
                 ),
             )
 
+    def _note_stop(self) -> None:
+        """
+        Keep the first monitor that stopped the recovery, which soon observes nothing
+        any more.
+        """
+        if self.record.stopped_by is not None:
+            return
+        self.record.stopped_by = next(
+            (
+                MonitorSetting.from_monitor(monitor=monitor)
+                for monitor in self.guard.monitors
+                if monitor.observation_state == ObservationStateValue.TRUE
+            ),
+            None,
+        )
+
     def finish(self, *, outcome: AttemptOutcome, time: float) -> None:
         """
         Fill in how the attempt ended.
@@ -154,14 +174,7 @@ class RunningAttempt:
         """
         self.record.outcome = outcome
         self.record.end_time = time
-        self.record.stopped_by = next(
-            (
-                MonitorSetting.from_monitor(monitor=monitor)
-                for monitor in self.guard.monitors
-                if monitor.observation_state == ObservationStateValue.TRUE
-            ),
-            None,
-        )
+        self._note_stop()
         if self.path is None:
             self.record.path_check = PathCheck.NOT_NEEDED
             return
@@ -272,6 +285,10 @@ class AttemptRecorder(TickingExecutorExtension):
             return
         if record.restart_time is None:
             record.restart_time = self.trigger_recorder.time
+        if record.stopped_by is not None:
+            # The arm backed out, so the goal runs for the next strategy, not this one.
+            self._finish(outcome=AttemptOutcome.RECOVERY_STOPPED)
+            return
         node = self.goal_tracker.active_node
         if goal != record.goal:
             self._later_goals = [goal]
@@ -386,11 +403,6 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
         free_configurations = GoalReachability(
             replanned=self.replanned, parameters=forced.parameters
         ).free_configurations()
-        retrace = guard.guarded(
-            step=RetractAlongRememberedPath(
-                name="retrace the motion", monitor=self.path
-            )
-        )
         path = None
         gives_up = (
             not free_configurations
@@ -412,12 +424,18 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
             self.steps = []
         if path is not None:
             path.stays_when_refused = True
-            self.steps = [guard.guarded(step=path)]
-        if (
-            not gives_up
-            or forced.unreachable_goal_response
-            is UnreachableGoalResponse.RETRACE_AND_STOP
-        ):
+            self.steps = [self._path_step(path=path, guard=guard)]
+        retraces = (
+            forced.unreachable_goal_response is UnreachableGoalResponse.RETRACE_AND_STOP
+            if gives_up
+            else strategy.retraces_first
+        )
+        if retraces:
+            retrace = guard.guarded(
+                step=RetractAlongRememberedPath(
+                    name="retrace the motion", monitor=self.path
+                )
+            )
             self.steps.insert(0, retrace)
         forced.attempt_recorder.begin(
             strategy=strategy,
@@ -427,6 +445,37 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
             free_goal_configurations=len(free_configurations),
         )
         return super().nodes_to_insert(plan_node=plan_node)
+
+    def _path_step(
+        self, *, path: RefusablePath, guard: RecoveryStepGuard
+    ) -> StatechartNode:
+        """
+        :param path: The path of a strategy.
+        :param guard: What stops it.
+        :return: The step following the path. If another strategy is left, a path that is
+            stopped is backed out of, so the goal can run again.
+        """
+        if not self.strategies:
+            return guard.guarded(step=path)
+        way_back = PathSinceMotionStart(
+            name=f"path since {path.name} started",
+            connections=self.replanned.arm.active_connections,
+            waypoint_spacing=self.forced.retrace_spacing,
+        )
+        back_out_guard = RecoveryStepGuard(
+            replanned=self.replanned, parameters=self.forced.parameters
+        )
+        return TryInOrder(
+            name=f"{path.name} or back out",
+            nodes=[
+                guard.guarded(step=path, path_monitor=way_back),
+                back_out_guard.guarded(
+                    step=RetractAlongRememberedPath(
+                        name=f"back out of {path.name}", monitor=way_back
+                    )
+                ),
+            ],
+        )
 
 
 @dataclass(kw_only=True)
@@ -493,7 +542,8 @@ class ForcedReplanning(OneGoalOnly):
     def recovery_with(*, strategy: Strategy) -> Recovery:
         """
         :param strategy: The strategy to try.
-        :return: What it does after the retrace, along a path checked for collisions.
+        :return: What it does after the retrace, if it has one, along a path checked for
+            collisions.
         """
         margin = ElbowFlipSettings.joint_limit_margin
         match strategy:
@@ -513,3 +563,5 @@ class ForcedReplanning(OneGoalOnly):
                 return PlannedPathRecovery(avoids_collisions=False)
             case Strategy.RETRY:
                 return RetryRecovery()
+            case Strategy.WRIST_TURN:
+                return WristAngleRecovery()

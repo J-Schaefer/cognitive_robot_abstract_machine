@@ -16,7 +16,7 @@ a `notes.md` with its settings, results and open questions.
 | | | Are runs and measurements reproducible? | Pre-1 branching | implemented |
 | | | Do the monitors detect the right thing? | Pre-2 monitors | implemented |
 | A. Strategies | trigger states, development seeds | Which strategy fixes which failure? | A1 | implemented |
-| | | What should the second attempt be? | A2 | options implemented |
+| | | What should the second attempt be? | A2 | implemented |
 | | | Which rules follow? | A4 | open |
 | | | What fixes `regrasp#5`? | A3 | options implemented |
 | B. Pipeline | held-out seeds | Does it choose and execute correctly? | B1 | open |
@@ -55,6 +55,7 @@ and final seeds run once, with everything fixed.
 | `run_a3_release.sh` | A3, step 2: S6 on the stalls with both hands on the cable |
 | `run_a3_wrist_buffer.sh` | A3, addition: a buffer zone between the wrists and the hanger |
 | `run_a1.sh` | A1: S0 to S5 on 100 states |
+| `run_a2.sh` | A2: four strategies after each first attempt of A1 that failed at a wrist singularity |
 
 ## Running
 
@@ -90,6 +91,7 @@ python -m experiments.trial_review $S/a/trials.sqlite                      # loo
 | `--recovery none\|pan-turn\|wrist-angle` | `pan-turn` is the setup of series 18: stop on a stall or near contact, retrace the motion, checked pan turn, once per goal |
 | `--stagnation-timeout 1.5` | seconds without progress until a goal stalls |
 | `--contact-distance 0.001` | distance in metres that counts as near contact |
+| `--goal-time-limit 90` | seconds after which a goal is stopped to recover it, however it moves |
 | `--turn-before regrasp#2` | pan turn of the goal's arm before the goal, without a trigger |
 | `--early-release` | the first gripper opens right after the second one closed; the goals that follow allow replanning |
 | `--release-on-trigger` | S6: `regrasp#5` to `#10` are recovered as well, see *Releasing a hand* |
@@ -186,6 +188,7 @@ its computing time and the smallest distance of every pair that came near its bu
 | stalling clear of collisions | the same with no pair inside its buffer zone |
 | near contact | a pair is closer than the distance |
 | wrist singularity | over 1 s, wrist_1 and wrist_3 turn at least 0.10 rad each so that they cancel out, with wrist_2 within 0.1 rad of 0 or ±π |
+| goal time limit | the goal runs for 90 s; the longest of 29479 reached goals took 62 s |
 | oscillation | no progress for the timeout while a joint covers more than 0.05 rad in 1 s and its net movement is less than half of that |
 | joints not following | over 1 s, a joint moves 0.05 rad more or less than commanded |
 
@@ -227,8 +230,9 @@ first case happens there. The second one needs the grip confirmation of C2.
 | S3 | `wrist-flip` | the second wrist joint bent the other way, with the tool where it was |
 | S4 | `planned-path` | a path OMPL plans to a configuration that reaches the goal |
 | S5 | `retry` | nothing, the goal runs again |
+| wrist turn | `wrist-turn` | without a retrace: wrist_2 turned to 0.5 rad from its singular angle where the goal was stopped |
 
-A stall or near contact stops the goal of `--at-trigger`. The arm retraces the whole motion, the
+A stall, near contact or the time limit stops the goal of `--at-trigger`. The arm retraces the whole motion, the
 strategy runs along a checked path, and the goal runs again. With several strategies, each further
 trigger at the same goal runs the next one. Other recoveries, such as `--release-on-trigger`, only
 act on the goals before, and nothing recovers a goal afterwards. Each stage gets 100 s more per
@@ -250,7 +254,7 @@ violation there. These monitors take its place:
 
 | monitor | what happens |
 |---|---|
-| no progress for `--stagnation-timeout` while every joint stands still | the recovery is stopped, the trial ends |
+| no progress for `--stagnation-timeout` while every joint stands still | the recovery is stopped; if another strategy is left, the arm backs out along the same path and the goal runs again, otherwise the trial ends |
 | a pair comes closer than `--contact-distance` that was not at the start | the same |
 | a contact | the trial ends as a collision violation |
 
@@ -357,5 +361,12 @@ For the wrist singularity, the goal is restarted with wrist_2 0.5 rad off instea
 - **Decision:** if choosing the best strategy per state gains less than 5 points over the best single
   one, a fixed ladder is used instead of a diagnosis.
 
-A2 takes states in which the first strategy failed and tries each strategy as the second one, such as
-`--force-recovery pan-turn wrist-flip --at-trigger regrasp#2`.
+## A2: what should the second attempt be
+
+`run_a2.sh` repeats the 51 first attempts of A1 that failed at a wrist singularity (23 pan turns, 26
+wrist flips, 2 planned paths) and tries S1, S3, S4 and the wrist turn next. The same strategy again is the
+control. It also runs the first attempts A1 was missing: the wrist turn on the 30 singularities, and all
+four on the 2 stalls at `rehang#1` after S6.
+
+The failed pan turns and wrist flips come from the same 30 seeds, so they are reported separately and the
+intervals resample whole seeds.

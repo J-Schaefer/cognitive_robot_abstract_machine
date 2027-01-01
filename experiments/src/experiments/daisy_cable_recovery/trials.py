@@ -51,7 +51,11 @@ from experiments.daisy_cable_recovery.interventions import (
     ReplanningOfOneGoal,
     WristAngleRecovery,
 )
-from experiments.daisy_cable_recovery.monitors import TriggerObservation
+from experiments.daisy_cable_recovery.monitors import (
+    GoalTakingTooLong,
+    ObservedTrigger,
+    TriggerObservation,
+)
 from experiments.daisy_cable_recovery.reachability import UnreachableGoalResponse
 from experiments.daisy_cable_recovery.records import (
     InjectedFault,
@@ -78,6 +82,7 @@ from experiments.daisy_cable_replanning.replanning import (
 from experiments.daisy_cable_replanning.replanning_strategies import (
     ComposedReplanning,
     NearContact,
+    ReplanningTrigger,
     RetractTarget,
     ShoulderPanTurnRecovery,
     Stalling,
@@ -264,6 +269,12 @@ class TrialSettings:
     Distance in metres below which two bodies nearly collide.
     """
 
+    goal_time_limit: float = 90.0
+    """
+    Simulated seconds after which a goal is stopped to recover it, however it moves. The
+    longest of 29479 goals that were reached up to A1 took 62 s.
+    """
+
     turn_before: DemoGoal | None = None
     """
     The goal the shoulder pan joint turns before without waiting for a trigger.
@@ -355,6 +366,17 @@ class TrialSettings:
     """
 
     @property
+    def stopping_triggers(self) -> list[ReplanningTrigger]:
+        """
+        :return: The situations in which a goal gives way to its recovery.
+        """
+        return [
+            Stalling(),
+            NearContact(),
+            GoalTakingTooLong(time_limit=self.goal_time_limit),
+        ]
+
+    @property
     def stopping_monitors(self) -> list[MonitorSetting]:
         """
         :return: The settings of the triggers that stop a goal to recover it.
@@ -363,6 +385,9 @@ class TrialSettings:
             self.stall,
             MonitorSetting(
                 kind=MonitorKind.NEAR_CONTACT, threshold=self.contact_distance
+            ),
+            MonitorSetting(
+                kind=MonitorKind.GOAL_TIME_LIMIT, threshold=self.goal_time_limit
             ),
         ]
 
@@ -772,9 +797,15 @@ class RecoveryTrial:
                 TriggerObservation(
                     parameters=parameters,
                     replanning_log=replanning_log,
-                    observed_triggers=TriggerObservation.every_trigger(
-                        parameters=parameters
-                    ),
+                    observed_triggers=[
+                        *TriggerObservation.every_trigger(parameters=parameters),
+                        ObservedTrigger(
+                            trigger=GoalTakingTooLong(
+                                time_limit=settings.goal_time_limit
+                            ),
+                            parameters=parameters,
+                        ),
+                    ],
                     left_to=recoveries,
                 )
             )
@@ -811,7 +842,7 @@ class RecoveryTrial:
                 ComposedReplanning(
                     parameters=parameters,
                     replanning_log=replanning_log,
-                    triggers=[Stalling(), NearContact()],
+                    triggers=settings.stopping_triggers,
                     retreat=RetractTarget.WHOLE_MOTION.retreat(parameters=parameters),
                     recovery=ShoulderPanTurnRecovery(avoids_collisions=False),
                 )
@@ -821,7 +852,7 @@ class RecoveryTrial:
                 ReleasingReplanning(
                     parameters=parameters,
                     replanning_log=replanning_log,
-                    triggers=[Stalling(), NearContact()],
+                    triggers=settings.stopping_triggers,
                     cable=workcell.cable,
                     decision=decision,
                 )
@@ -840,7 +871,7 @@ class RecoveryTrial:
             ForcedReplanning(
                 parameters=parameters,
                 replanning_log=replanning_log,
-                triggers=[Stalling(), NearContact()],
+                triggers=settings.stopping_triggers,
                 strategies=settings.forced_recoveries,
                 goal=settings.trigger_goal,
                 goal_tracker=goal_tracker,
