@@ -359,6 +359,29 @@ class AttemptRecorder(TickingExecutorExtension):
 # %% trying strategies
 
 
+@dataclass(eq=False, repr=False, kw_only=True)
+class PathOverAttempts(PathSinceMotionStart):
+    """
+    Remembers the path of a goal since it started at the end of the previous motion,
+    also if the goal was stopped since and ran again without a retrace.
+    """
+
+    goes_on: bool = False
+    """
+    Whether the path goes on the next time this starts, rather than beginning there.
+    """
+
+    def on_start(self) -> None:
+        """
+        Differs from :meth:`PathSinceMotionStart.on_start` in keeping the path if it
+        goes on.
+        """
+        if self.goes_on:
+            self.passed_positions.append(self._current_positions())
+            return
+        super().on_start()
+
+
 @dataclass(kw_only=True)
 class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
     """
@@ -380,7 +403,7 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
     The goal that is recovered.
     """
 
-    path: PathSinceMotionStart
+    path: PathOverAttempts
     """
     The node remembering the way back.
     """
@@ -430,6 +453,7 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
             if gives_up
             else strategy.retraces_first
         )
+        self.path.goes_on = not retraces
         if retraces:
             retrace = guard.guarded(
                 step=RetractAlongRememberedPath(
@@ -513,7 +537,7 @@ class ForcedReplanning(OneGoalOnly):
 
     @called_positionally
     def replacement_for(self, replanned: ReplannedGoal) -> HandledOnFailure:
-        path = PathSinceMotionStart(
+        path = PathOverAttempts(
             name="path since motion start",
             connections=replanned.arm.active_connections,
             waypoint_spacing=self.retrace_spacing,

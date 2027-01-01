@@ -238,6 +238,8 @@ trigger at the same goal runs the next one. Other recoveries, such as `--release
 act on the goals before, and nothing recovers a goal afterwards. Each stage gets 100 s more per
 strategy before its time limit.
 
+- **After a wrist turn** the next strategy retraces the whole motion, back to where the goal first
+  started, not only to where it was stopped.
 - **A refused path** is recorded and the trial goes on: the goal runs again after the retrace, as in
   S5. Reaching it then is not the merit of the refused strategy.
 - **Both flips** come from closed formulas (`arm_kinematics.py`), with the lengths of the arm read

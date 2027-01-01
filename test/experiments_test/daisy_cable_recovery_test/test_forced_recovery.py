@@ -251,6 +251,39 @@ def test_every_strategy_but_the_wrist_turn_retraces_first(
     assert len(retraces) == (strategy is not Strategy.WRIST_TURN)
 
 
+@pytest.mark.parametrize(
+    "first, is_kept", [(Strategy.WRIST_TURN, True), (Strategy.RETRY, False)]
+)
+def test_the_way_back_reaches_past_a_strategy_that_did_not_retrace(
+    daisy_workcell: DaisyWorkcell,
+    recorder: AttemptRecorder,
+    tmp_path: Path,
+    first: Strategy,
+    is_kept: bool,
+):
+    """
+    After a wrist turn the next retrace still ends where the motion began.
+    """
+    forced = _forced(recorder, tmp_path, [first, Strategy.PAN_TURN])
+    handled = forced.replacement_for(_replanned(daisy_workcell, distance=0.0))
+    insertion = handled.failure_handling_strategy.transformation
+    path, joint = insertion.path, insertion.path.connections[0]
+    path.on_start()
+    began_at = joint.position
+    joint.position = began_at + 0.5
+    path.on_tick()
+
+    (recovery,) = insertion.nodes_to_insert(plan_node=handled.handled_node)
+    Statechart(context=StatechartContext(world=daisy_workcell.world)).add_node(
+        node=recovery
+    )
+    path.on_start()
+
+    way_back = [positions[0] for positions in path.passed_positions]
+    assert way_back[0] == pytest.approx(began_at if is_kept else began_at + 0.5)
+    assert way_back[-1] == pytest.approx(began_at + 0.5)
+
+
 def test_a_stopped_strategy_is_backed_out_of_only_if_another_one_is_left(
     daisy_workcell: DaisyWorkcell, recorder: AttemptRecorder, tmp_path: Path
 ):
