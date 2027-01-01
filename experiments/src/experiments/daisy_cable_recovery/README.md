@@ -234,14 +234,17 @@ first case happens there. The second one needs the grip confirmation of C2.
 
 A stall, near contact or the time limit stops the goal of `--at-trigger`. The arm retraces the whole motion, the
 strategy runs along a checked path, and the goal runs again. With several strategies, each further
-trigger at the same goal runs the next one. Other recoveries, such as `--release-on-trigger`, only
+trigger at the same goal runs the next one. A strategy whose path is refused hands over to the next one
+at once. Other recoveries, such as `--release-on-trigger`, only
 act on the goals before, and nothing recovers a goal afterwards. Each stage gets 100 s more per
 strategy before its time limit.
 
 - **After a wrist turn** the next strategy retraces the whole motion, back to where the goal first
   started, not only to where it was stopped.
-- **A refused path** is recorded and the trial goes on: the goal runs again after the retrace, as in
-  S5. Reaching it then is not the merit of the refused strategy.
+- **A refused path** is recorded, and the next strategy starts where the arm is, without running the goal
+  in between. If the arm has retraced already, it does not retrace again. After the last strategy the goal
+  runs again, as in S5; reaching it then is not the merit of the refused strategy. Up to
+  `9cba379bca` the goal also ran again between two strategies.
 - **Both flips** come from closed formulas (`arm_kinematics.py`), with the lengths of the arm read
   from the model.
 - **Unreachable goal:** at the trigger, all configurations of the arm that reach the goal are computed

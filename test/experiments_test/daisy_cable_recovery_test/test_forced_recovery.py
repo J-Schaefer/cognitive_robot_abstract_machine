@@ -294,17 +294,50 @@ def test_a_stopped_strategy_is_backed_out_of_only_if_another_one_is_left(
     handled = forced.replacement_for(_replanned(daisy_workcell, distance=0.0))
     insertion = handled.failure_handling_strategy.transformation
 
-    steps = []
-    for _ in forced.strategies:
-        (recovery,) = insertion.nodes_to_insert(plan_node=handled.handled_node)
-        Statechart(context=StatechartContext(world=daisy_workcell.world)).add_node(
-            node=recovery
-        )
-        steps.append(recovery.nodes[-1])
-    first, last = steps
+    (recovery,) = insertion.nodes_to_insert(plan_node=handled.handled_node)
+    _, first, taken_or_next = recovery.nodes
+    last = taken_or_next.nodes[1].nodes[-1]
 
     assert type(first) is TryInOrder
     assert type(last) is CancelledWhenTrue
+
+
+@pytest.mark.parametrize(
+    "first, retraces_then", [(Strategy.WRIST_TURN, True), (Strategy.ELBOW_FLIP, False)]
+)
+def test_a_refused_strategy_hands_over_to_the_next_one_which_retraces_only_once(
+    daisy_workcell: DaisyWorkcell,
+    recorder: AttemptRecorder,
+    tmp_path: Path,
+    first: Strategy,
+    retraces_then: bool,
+):
+    """
+    The arm retraces before the pan turn unless it did before the refused strategy.
+    """
+    forced = _forced(recorder, tmp_path, [first, Strategy.PAN_TURN])
+    handled = forced.replacement_for(_replanned(daisy_workcell, distance=0.0))
+    insertion = handled.failure_handling_strategy.transformation
+    (recovery,) = insertion.nodes_to_insert(plan_node=handled.handled_node)
+    Statechart(context=StatechartContext(world=daisy_workcell.world)).add_node(
+        node=recovery
+    )
+    taken, following = recovery.nodes[-1].nodes
+    start, *steps = following.nodes
+    taken.checked_path.refusal = NoShoulderPanTurnWithinJointLimits(
+        position=0.0, turn_angle=9.0
+    )
+
+    observed = taken.on_tick()
+    start.on_start()
+
+    assert observed == ObservationStateValue.FALSE
+    assert len(steps) == 1 + retraces_then
+    assert [(a.strategy, a.outcome) for a in recorder.attempts[:1]] == [
+        (first, AttemptOutcome.REFUSED)
+    ]
+    assert recorder.attempts[1].strategy is Strategy.PAN_TURN
+    assert not insertion.is_applicable(plan_node=handled.handled_node)
 
 
 # %% reachability

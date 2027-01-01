@@ -706,6 +706,11 @@ class AttemptOutcome(StrEnum):
     A trigger stopped the goal again.
     """
 
+    REFUSED = "refused"
+    """
+    The path was refused and the next strategy started where the arm was.
+    """
+
     RECOVERY_STOPPED = "recovery stopped"
     """
     The retrace or the strategy stalled or came too close to something, so it was
@@ -819,8 +824,8 @@ class RecoveryAttempt:
     @property
     def is_refused(self) -> bool:
         """
-        :return: Whether the strategy had no path, so the goal ran again after the
-            retrace alone.
+        :return: Whether the strategy had no path, so the next one started, or, after the
+            last one, the goal ran again.
         """
         return self.refusal is not None
 

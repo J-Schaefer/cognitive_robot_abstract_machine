@@ -11,11 +11,17 @@ import numpy as np
 from coraplex.exceptions import MotionDidNotFinish
 from coraplex.plans.failures import MotionViolatedCollisionAvoidance
 from coraplex.plans.plan_transformation import RecoveryByInsertion
-from cramph.composites import StoppedWhenTrue, TryInOrder
+from cramph.composites import Sequence, StoppedWhenTrue, TryInOrder
 from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from cramph.failure_handling import HandledOnFailure
-from cramph.node import CancelStatechart, StatechartNode
+from cramph.node import (
+    CancelStatechart,
+    FailsOnObservingFalse,
+    NodeArtifacts,
+    StatechartNode,
+    SucceedsOnObservingTrue,
+)
 from experiments.daisy_cable_recovery.exceptions import (
     ContactDuringRecovery,
     GoalUnreachable,
@@ -59,7 +65,9 @@ from experiments.daisy_cable_replanning.replanning_strategies import (
     WristFlipRecovery,
 )
 from experiments.daisy_cable_replanning.straight_joint_paths import StraightJointPath
+from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from krrood.patterns.called_positionally import called_positionally
+from krrood.symbolic_math.symbolic_math import Scalar
 from semantic_digital_twin.collision_checking.collision_matrix import CollisionMatrix
 
 # %% recording
@@ -252,7 +260,14 @@ class AttemptRecorder(TickingExecutorExtension):
         :param free_goal_configurations: See
             :attr:`RecoveryAttempt.free_goal_configurations`.
         """
-        self._finish(outcome=AttemptOutcome.STOPPED_AGAIN)
+        if self._running is not None:
+            self._finish(
+                outcome=(
+                    AttemptOutcome.STOPPED_AGAIN
+                    if self._running.path is None or self._running.path.refusal is None
+                    else AttemptOutcome.REFUSED
+                )
+            )
         record = RecoveryAttempt(
             goal=str(self.goal_tracker.active_goal),
             stopped_attempt=self.goal_tracker.attempt,
@@ -383,9 +398,103 @@ class PathOverAttempts(PathSinceMotionStart):
 
 
 @dataclass(kw_only=True)
+class PlannedAttempt:
+    """
+    The steps of one strategy before they run.
+    """
+
+    strategy: Strategy
+    """
+    The strategy.
+    """
+
+    path: RefusablePath | None
+    """
+    Its path, ``None`` if it has none.
+    """
+
+    guard: RecoveryStepGuard
+    """
+    What stops its steps.
+    """
+
+    steps: list[StatechartNode]
+    """
+    The steps, in order.
+    """
+
+    has_retraced: bool
+    """
+    Whether the arm is back where the motion began once the strategy starts.
+    """
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class PathWasTaken(
+    MotionStatechartNode, SucceedsOnObservingTrue, FailsOnObservingFalse
+):
+    """
+    Succeeds if a path that ended was not refused, and fails otherwise.
+    """
+
+    checked_path: RefusablePath
+    """
+    The path.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.on_tick` in observing whether
+        the path was taken.
+        """
+        if self.checked_path.refusal is None:
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class StartOfNextAttempt(MotionStatechartNode, SucceedsOnObservingTrue):
+    """
+    Starts recording the attempt that follows a refused one.
+    """
+
+    insertion: InsertionOfNextStrategy
+    """
+    What planned the attempt.
+    """
+
+    attempt: PlannedAttempt
+    """
+    The attempt whose steps follow this node.
+    """
+
+    free_configurations: int
+    """
+    See :attr:`RecoveryAttempt.free_goal_configurations`.
+    """
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.build_artifacts` in observing
+        True, since the node is done when it starts.
+        """
+        return NodeArtifacts(observation=Scalar.const_true())
+
+    def on_start(self) -> None:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.on_start` in starting the
+        attempt.
+        """
+        self.insertion.start(
+            attempt=self.attempt, free_configurations=self.free_configurations
+        )
+
+
+@dataclass(kw_only=True)
 class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
     """
-    Inserts the retrace and the next of :attr:`strategies` before the stopped goal.
+    Inserts the retrace and the next of :attr:`strategies` before the stopped goal, and
+    the one after it in case the path is refused.
     """
 
     steps: list[StatechartNode] = field(init=False, default_factory=list)
@@ -413,82 +522,177 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
     How the goal is recovered.
     """
 
+    def is_applicable(self, *, plan_node: StoppedWhenTrue) -> bool:
+        """
+        Differs from :meth:`RecoveryBeforeStuckMotion.is_applicable` in giving up once
+        no strategy is left.
+        """
+        return bool(self.strategies)
+
     def nodes_to_insert(self, *, plan_node: StoppedWhenTrue) -> list[StatechartNode]:
         """
         Differs from :meth:`RecoveryBeforeStuckMotion.nodes_to_insert` in building the
         steps for the state the goal was stopped in.
         """
         forced = self.forced
-        strategy = self.strategies.pop(0)
-        guard = RecoveryStepGuard(
-            replanned=self.replanned, parameters=forced.parameters
+        free_configurations = len(
+            GoalReachability(
+                replanned=self.replanned, parameters=forced.parameters
+            ).free_configurations()
         )
-        free_configurations = GoalReachability(
-            replanned=self.replanned, parameters=forced.parameters
-        ).free_configurations()
-        path = None
-        gives_up = (
+        if (
             not free_configurations
             and forced.unreachable_goal_response is not UnreachableGoalResponse.RECOVER
-        )
-        if gives_up:
-            self.steps = [
-                CancelStatechart(
-                    name="give up the goal",
-                    exception=GoalUnreachable(goal=str(forced.goal)),
-                )
-            ]
+        ):
+            attempt = self._attempt_at_giving_up()
         else:
-            path = forced.recovery_with(strategy=strategy).recovery_step(
-                replanned=self.replanned,
-                parameters=forced.parameters,
-                replanning_log=forced.replanning_log,
+            attempt = self._attempt_with(
+                strategies=list(self.strategies),
+                free_configurations=free_configurations,
+                has_retraced=False,
             )
-            self.steps = []
-        if path is not None:
-            path.stays_when_refused = True
-            self.steps = [self._path_step(path=path, guard=guard)]
-        retraces = (
-            forced.unreachable_goal_response is UnreachableGoalResponse.RETRACE_AND_STOP
-            if gives_up
-            else strategy.retraces_first
-        )
-        self.path.goes_on = not retraces
-        if retraces:
-            retrace = guard.guarded(
-                step=RetractAlongRememberedPath(
-                    name="retrace the motion", monitor=self.path
-                )
-            )
-            self.steps.insert(0, retrace)
-        forced.attempt_recorder.begin(
-            strategy=strategy,
-            replanned=self.replanned,
-            path=path,
-            guard=guard,
-            free_goal_configurations=len(free_configurations),
-        )
+        self.start(attempt=attempt, free_configurations=free_configurations)
+        self.steps = attempt.steps
         return super().nodes_to_insert(plan_node=plan_node)
 
+    def start(self, *, attempt: PlannedAttempt, free_configurations: int) -> None:
+        """
+        Take the strategy of an attempt off the list and record it from now on.
+
+        :param attempt: The attempt whose steps run next.
+        :param free_configurations: See
+            :attr:`RecoveryAttempt.free_goal_configurations`.
+        """
+        self.strategies.pop(0)
+        self.path.goes_on = not attempt.has_retraced
+        self.forced.attempt_recorder.begin(
+            strategy=attempt.strategy,
+            replanned=self.replanned,
+            path=attempt.path,
+            guard=attempt.guard,
+            free_goal_configurations=free_configurations,
+        )
+
+    def _attempt_at_giving_up(self) -> PlannedAttempt:
+        """
+        :return: Ending the trial, after a retrace if wanted.
+        """
+        forced = self.forced
+        guard = self._new_guard()
+        retraces = (
+            forced.unreachable_goal_response is UnreachableGoalResponse.RETRACE_AND_STOP
+        )
+        give_up = CancelStatechart(
+            name="give up the goal",
+            exception=GoalUnreachable(goal=str(forced.goal)),
+        )
+        return PlannedAttempt(
+            strategy=self.strategies[0],
+            path=None,
+            guard=guard,
+            steps=[*([self._retrace(guard=guard)] if retraces else []), give_up],
+            has_retraced=retraces,
+        )
+
+    def _attempt_with(
+        self,
+        *,
+        strategies: list[Strategy],
+        free_configurations: int,
+        has_retraced: bool,
+    ) -> PlannedAttempt:
+        """
+        :param strategies: The strategy to try and those after it.
+        :param free_configurations: See
+            :attr:`RecoveryAttempt.free_goal_configurations`.
+        :param has_retraced: Whether the arm is back where the motion began already.
+        :return: The attempt with the first strategy, which goes on with the next one
+            where the arm is if the path is refused.
+        """
+        strategy, *later = strategies
+        guard = self._new_guard()
+        path = self.forced.recovery_with(strategy=strategy).recovery_step(
+            replanned=self.replanned,
+            parameters=self.forced.parameters,
+            replanning_log=self.forced.replanning_log,
+        )
+        retraces = strategy.retraces_first and not has_retraced
+        attempt = PlannedAttempt(
+            strategy=strategy,
+            path=path,
+            guard=guard,
+            steps=[self._retrace(guard=guard)] if retraces else [],
+            has_retraced=has_retraced or retraces,
+        )
+        if path is None:
+            return attempt
+        path.stays_when_refused = True
+        attempt.steps.append(self._path_step(path=path, guard=guard, is_last=not later))
+        if later:
+            following = self._attempt_with(
+                strategies=later,
+                free_configurations=free_configurations,
+                has_retraced=attempt.has_retraced,
+            )
+            attempt.steps.append(
+                TryInOrder(
+                    name=f"{path.name} taken or next strategy",
+                    nodes=[
+                        PathWasTaken(name=f"{path.name} taken", checked_path=path),
+                        Sequence(
+                            name=f"next strategy, {following.strategy}",
+                            nodes=[
+                                StartOfNextAttempt(
+                                    name=f"start {following.strategy}",
+                                    insertion=self,
+                                    attempt=following,
+                                    free_configurations=free_configurations,
+                                ),
+                                *following.steps,
+                            ],
+                        ),
+                    ],
+                )
+            )
+        return attempt
+
+    def _new_guard(self) -> RecoveryStepGuard:
+        """
+        :return: What stops the steps of one attempt.
+        """
+        return RecoveryStepGuard(
+            replanned=self.replanned, parameters=self.forced.parameters
+        )
+
+    def _retrace(self, *, guard: RecoveryStepGuard) -> StatechartNode:
+        """
+        :param guard: What stops the retrace.
+        :return: The step moving the arm back to where the motion began.
+        """
+        return guard.guarded(
+            step=RetractAlongRememberedPath(
+                name="retrace the motion", monitor=self.path
+            )
+        )
+
     def _path_step(
-        self, *, path: RefusablePath, guard: RecoveryStepGuard
+        self, *, path: RefusablePath, guard: RecoveryStepGuard, is_last: bool
     ) -> StatechartNode:
         """
         :param path: The path of a strategy.
         :param guard: What stops it.
+        :param is_last: Whether no other strategy is left.
         :return: The step following the path. If another strategy is left, a path that is
             stopped is backed out of, so the goal can run again.
         """
-        if not self.strategies:
+        if is_last:
             return guard.guarded(step=path)
         way_back = PathSinceMotionStart(
             name=f"path since {path.name} started",
             connections=self.replanned.arm.active_connections,
             waypoint_spacing=self.forced.retrace_spacing,
         )
-        back_out_guard = RecoveryStepGuard(
-            replanned=self.replanned, parameters=self.forced.parameters
-        )
+        back_out_guard = self._new_guard()
         return TryInOrder(
             name=f"{path.name} or back out",
             nodes=[
@@ -506,7 +710,8 @@ class InsertionOfNextStrategy(RecoveryBeforeStuckMotion):
 class ForcedReplanning(OneGoalOnly):
     """
     Recovers one goal with :attr:`strategies`: the first one when a trigger stops the
-    goal, the next one when it is stopped again, and nothing after the last one.
+    goal, the next one when its path is refused or the goal is stopped again, and
+    nothing after the last one.
     """
 
     triggers: list[ReplanningTrigger]
